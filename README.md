@@ -10,6 +10,22 @@ agent) on demand.
 > Built for a CyberPower **CP1500PFCLCDa** (USB `0764:0601`) on a Linux host, but
 > works with any [NUT-supported UPS](https://networkupstools.org/stable-hcl.html).
 
+## Status & notes
+
+- **Hardware:** the unit this was built and tested against reports itself as
+  **CP1500PFCLCDa** (`0764:0601`) — its `usb.ids` label is "PR1500LCDRT2U". Its
+  control surface was probed live; see [`docs/HARDWARE.md`](docs/HARDWARE.md). If
+  you connect a different model, the dashboard auto-adapts: it only shows controls
+  that model actually reports via `upscmd -l` / `upsrw -l`.
+- **⚠ `load.off` cuts power to the entire UPS** (this model has a single load
+  bank, no switchable outlet groups), so it's guarded behind a confirmation.
+- **Verified working:** server type-checks + builds clean; the Go agent vets and
+  cross-compiles (amd64/arm64); the full agent↔server path (heartbeat → online,
+  server-triggered shutdown, token rejection) was integration-tested.
+- **Not yet done:** the live deployment on the UPS host itself (installing NUT on
+  the host needs interactive `sudo`). See [Deploying on the UPS host](#deploying-on-the-ups-host)
+  below and [`docs/SETUP.md`](docs/SETUP.md).
+
 ## Features
 
 - **Live UPS dashboard** — battery %, runtime, load/watts, input/output voltage,
@@ -103,6 +119,39 @@ sudo systemctl enable --now ups-sentinel-agent
 Then add the machine in the dashboard (same token), copy its id into `AGENT_ID`,
 and restart the agent. Power-on via Wake-on-LAN needs WoL enabled in the client's
 BIOS/UEFI.
+
+## Deploying on the UPS host
+
+This is the go-live checklist for the host with the UPS cable (the only step that
+needs interactive `sudo`):
+
+```bash
+# 1. Install NUT and wire it up to the UPS
+sudo apt install nut
+sudo cp deploy/nut/ups.conf.sample    /etc/nut/ups.conf
+sudo cp deploy/nut/nut.conf.sample    /etc/nut/nut.conf
+sudo cp deploy/nut/upsd.conf.sample   /etc/nut/upsd.conf
+sudo cp deploy/nut/upsd.users.sample  /etc/nut/upsd.users   # then CHANGE passwords
+sudo cp deploy/nut/upsmon.conf.sample /etc/nut/upsmon.conf  # set the upsmon password
+sudo cp deploy/nut/sentinel-notify.sh /etc/nut/ && sudo chmod +x /etc/nut/sentinel-notify.sh
+sudo chown root:nut /etc/nut/upsd.users && sudo chmod 640 /etc/nut/upsd.users
+sudo systemctl enable --now nut-server nut-monitor
+upsc cyberpower            # confirm live values
+
+# 2. Tell the NUT hook where Sentinel is
+printf 'SENTINEL_URL=http://127.0.0.1:3000\nSENTINEL_API_TOKEN=<token>\n' \
+  | sudo tee /etc/nut/sentinel-notify.env
+
+# 3. Bring up the server (host networking lets it reach NUT + send WoL + reach agents)
+cd deploy && cp sentinel.env.example sentinel.env   # set NUT_UPS/NUT_USER/NUT_PASS + SENTINEL_API_TOKEN
+docker compose up -d --build
+```
+
+> The probed CyberPower **CP1500PFCLCDa** works as the `nut` user on a host
+> install (the packaged udev rules grant USB access) — `user = root` is only
+> needed inside containers. Details and the probe transcript are in
+> [`docs/HARDWARE.md`](docs/HARDWARE.md); the full walkthrough is in
+> [`docs/SETUP.md`](docs/SETUP.md).
 
 ## Configuration
 

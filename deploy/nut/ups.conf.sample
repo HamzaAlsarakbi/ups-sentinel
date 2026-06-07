@@ -1,0 +1,11 @@
+# /etc/nut/ups.conf  — UPS driver definition
+#
+# For the CyberPower CP1500PFCLCDa (USB 0764:0601) verified on golem.
+# On a normal host install (apt install nut), the shipped udev rules grant the
+# 'nut' user access to the USB device, so you do NOT need "user = root" here.
+# (That was only required inside the probe container.)
+
+[cyberpower]
+    driver = usbhid-ups
+    port = auto
+    desc = "CyberPower CP1500PFCLCDa"

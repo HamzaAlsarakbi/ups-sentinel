@@ -1,0 +1,20 @@
+# dependencies
+node_modules/
+# build output
+server/build/
+server/.svelte-kit/
+server/vite.config.ts.timestamp-*
+# runtime data (registered clients, settings)
+data/
+deploy/data/
+# secrets / local env
+deploy/sentinel.env
+*.env
+!*.env.example
+!deploy/agent-env.example
+# go
+agent/ups-sentinel-agent
+agent/dist/
+# misc
+.DS_Store
+*.log

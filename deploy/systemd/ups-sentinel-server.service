@@ -1,0 +1,22 @@
+# Non-Docker deployment of the Sentinel server.
+# Build first:  cd server && pnpm install && pnpm build
+# Then copy this unit to /etc/systemd/system/ and edit paths/env.
+[Unit]
+Description=UPS Sentinel server
+After=network-online.target nut-server.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Path to the checked-out repo's server directory:
+WorkingDirectory=/opt/ups-sentinel/server
+EnvironmentFile=/etc/ups-sentinel.env
+ExecStart=/usr/bin/node build
+Restart=on-failure
+RestartSec=5
+# DATA_DIR (from EnvironmentFile) must be writable by this user.
+User=ups-sentinel
+Group=ups-sentinel
+
+[Install]
+WantedBy=multi-user.target

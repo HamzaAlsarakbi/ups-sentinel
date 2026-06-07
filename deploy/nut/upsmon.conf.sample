@@ -1,0 +1,27 @@
+# /etc/nut/upsmon.conf
+#
+# upsmon watches the UPS and (a) runs NOTIFYCMD on power events — which we use to
+# push events to the Sentinel server for low-latency reaction — and (b) shuts
+# THIS host down when the UPS hits critical (on battery + low battery).
+#
+# Replace <upsmon-password> with the password from upsd.users.
+
+MONITOR cyberpower@localhost 1 upsmon <upsmon-password> primary
+
+MINSUPPLIES 1
+POLLFREQ 5
+POLLFREQALERT 5
+
+# Host's own shutdown when the UPS is critical (clients are handled by Sentinel).
+SHUTDOWNCMD "/sbin/shutdown -h +0"
+
+# Forward every power event to the Sentinel server.
+NOTIFYCMD "/etc/nut/sentinel-notify.sh"
+
+NOTIFYFLAG ONLINE   SYSLOG+EXEC
+NOTIFYFLAG ONBATT   SYSLOG+WALL+EXEC
+NOTIFYFLAG LOWBATT  SYSLOG+WALL+EXEC
+NOTIFYFLAG COMMOK   SYSLOG+EXEC
+NOTIFYFLAG COMMBAD  SYSLOG+EXEC
+NOTIFYFLAG SHUTDOWN SYSLOG+WALL+EXEC
+NOTIFYFLAG REPLBATT SYSLOG+EXEC

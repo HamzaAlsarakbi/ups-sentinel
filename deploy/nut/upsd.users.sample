@@ -1,0 +1,15 @@
+# /etc/nut/upsd.users  — chmod 640, owned by root:nut
+#
+# CHANGE THESE PASSWORDS. The 'admin' credentials go into the Sentinel server
+# config (NUT_USER / NUT_PASS) and are what allow UPS control (beeper, battery
+# test, settable variables). Reading status needs no authentication.
+
+[admin]
+    password = changeme
+    actions = SET
+    instcmds = ALL
+
+# Account used by upsmon on this host.
+[upsmon]
+    password = changeme
+    upsmon primary

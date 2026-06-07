@@ -1,0 +1,7 @@
+# /etc/nut/upsd.conf
+#
+# Listen on localhost only (Sentinel runs on the same host and reads via
+# 127.0.0.1). Add another LISTEN line on the LAN IP only if you run NUT
+# secondaries on other machines.
+LISTEN 127.0.0.1 3493
+# LISTEN 192.168.1.10 3493

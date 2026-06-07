@@ -1,0 +1,22 @@
+# UPS Sentinel — Docker Compose (host-NUT pattern)
+#
+# This runs the Sentinel server in a container while NUT (the UPS driver + upsd)
+# runs natively on the host that owns the USB cable. Host networking is used so
+# the server can:
+#   - reach NUT on 127.0.0.1:3493
+#   - send Wake-on-LAN broadcast packets onto the LAN
+#   - reach client agents directly
+#
+# Copy deploy/sentinel.env.example to deploy/sentinel.env and edit it first.
+
+services:
+  sentinel:
+    build:
+      context: ../server
+    container_name: ups-sentinel
+    network_mode: host
+    env_file:
+      - ./sentinel.env
+    volumes:
+      - ./data:/app/data
+    restart: unless-stopped

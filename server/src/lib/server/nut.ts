@@ -1,0 +1,231 @@
+import net from 'node:net';
+import type { UpsCapabilities, RwVariable } from '$lib/types';
+
+export interface NutTarget {
+	host: string;
+	port: number;
+	username?: string;
+	password?: string;
+}
+
+const CONNECT_TIMEOUT_MS = 5000;
+const OP_TIMEOUT_MS = 8000;
+
+/** Split a NUT protocol line into tokens, honouring "quoted strings" with backslash escapes. */
+function tokenize(line: string): string[] {
+	const tokens: string[] = [];
+	let i = 0;
+	while (i < line.length) {
+		while (i < line.length && line[i] === ' ') i++;
+		if (i >= line.length) break;
+		if (line[i] === '"') {
+			i++;
+			let buf = '';
+			while (i < line.length && line[i] !== '"') {
+				if (line[i] === '\\') {
+					i++;
+					buf += line[i] ?? '';
+				} else {
+					buf += line[i];
+				}
+				i++;
+			}
+			i++; // closing quote
+			tokens.push(buf);
+		} else {
+			let buf = '';
+			while (i < line.length && line[i] !== ' ') {
+				buf += line[i];
+				i++;
+			}
+			tokens.push(buf);
+		}
+	}
+	return tokens;
+}
+
+/** Minimal line-oriented wrapper over a TCP socket speaking the NUT protocol. */
+class Conn {
+	private buf = '';
+	private lines: string[] = [];
+	private waiters: Array<(line: string) => void> = [];
+	private closed = false;
+
+	constructor(private sock: net.Socket) {
+		sock.setEncoding('utf8');
+		sock.on('data', (d: string) => this.onData(d));
+		sock.on('close', () => {
+			this.closed = true;
+		});
+	}
+
+	private onData(d: string) {
+		this.buf += d;
+		let idx: number;
+		while ((idx = this.buf.indexOf('\n')) >= 0) {
+			const line = this.buf.slice(0, idx).replace(/\r$/, '');
+			this.buf = this.buf.slice(idx + 1);
+			const w = this.waiters.shift();
+			if (w) w(line);
+			else this.lines.push(line);
+		}
+	}
+
+	readLine(): Promise<string> {
+		const l = this.lines.shift();
+		if (l !== undefined) return Promise.resolve(l);
+		if (this.closed) return Promise.reject(new Error('connection closed'));
+		return new Promise((resolve, reject) => {
+			const timer = setTimeout(() => reject(new Error('NUT read timeout')), OP_TIMEOUT_MS);
+			this.waiters.push((line) => {
+				clearTimeout(timer);
+				resolve(line);
+			});
+		});
+	}
+
+	write(s: string) {
+		this.sock.write(s + '\n');
+	}
+
+	destroy() {
+		try {
+			this.sock.destroy();
+		} catch {
+			/* ignore */
+		}
+	}
+}
+
+function connect(target: NutTarget): Promise<Conn> {
+	return new Promise((resolve, reject) => {
+		const sock = net.createConnection({ host: target.host, port: target.port });
+		const timer = setTimeout(() => {
+			sock.destroy();
+			reject(new Error(`NUT connect timeout to ${target.host}:${target.port}`));
+		}, CONNECT_TIMEOUT_MS);
+		sock.once('connect', () => {
+			clearTimeout(timer);
+			resolve(new Conn(sock));
+		});
+		sock.once('error', (err: Error) => {
+			clearTimeout(timer);
+			reject(err);
+		});
+	});
+}
+
+async function authenticate(conn: Conn, target: NutTarget) {
+	if (!target.username || !target.password) {
+		throw new Error('NUT username/password required for this operation (set NUT_USER / NUT_PASS)');
+	}
+	conn.write(`USERNAME ${target.username}`);
+	const u = await conn.readLine();
+	if (!u.startsWith('OK')) throw new Error(`NUT USERNAME rejected: ${u}`);
+	conn.write(`PASSWORD ${target.password}`);
+	const p = await conn.readLine();
+	if (!p.startsWith('OK')) throw new Error(`NUT PASSWORD rejected: ${p}`);
+}
+
+async function readList(conn: Conn, kind: string, ups: string): Promise<string[][]> {
+	conn.write(`LIST ${kind} ${ups}`);
+	const rows: string[][] = [];
+	for (;;) {
+		const line = await conn.readLine();
+		if (line.startsWith('ERR')) throw new Error(`NUT error: ${line}`);
+		if (line.startsWith(`BEGIN LIST ${kind}`)) continue;
+		if (line.startsWith(`END LIST ${kind}`)) break;
+		rows.push(tokenize(line));
+	}
+	return rows;
+}
+
+async function withConn<T>(target: NutTarget, fn: (conn: Conn) => Promise<T>): Promise<T> {
+	const conn = await connect(target);
+	try {
+		return await fn(conn);
+	} finally {
+		try {
+			conn.write('LOGOUT');
+		} catch {
+			/* ignore */
+		}
+		conn.destroy();
+	}
+}
+
+/** Read every variable for a UPS (LIST VAR). */
+export async function readVars(target: NutTarget, ups: string): Promise<Record<string, string>> {
+	return withConn(target, async (conn) => {
+		const rows = await readList(conn, 'VAR', ups);
+		const out: Record<string, string> = {};
+		for (const r of rows) {
+			// r = ["VAR", ups, name, value]
+			if (r[0] === 'VAR' && r.length >= 4) out[r[2]] = r[3];
+		}
+		return out;
+	});
+}
+
+/** List available instant commands and settable variables. */
+export async function readCapabilities(target: NutTarget, ups: string): Promise<UpsCapabilities> {
+	return withConn(target, async (conn) => {
+		const cmdRows = await readList(conn, 'CMD', ups);
+		const commands = cmdRows.filter((r) => r[0] === 'CMD' && r.length >= 3).map((r) => r[2]);
+
+		const rwRows = await readList(conn, 'RW', ups);
+		const rw: RwVariable[] = rwRows
+			.filter((r) => r[0] === 'RW' && r.length >= 4)
+			.map((r) => ({ name: r[2], value: r[3] }));
+
+		// Enrich rw entries with description/type where available.
+		for (const v of rw) {
+			try {
+				conn.write(`GET DESC ${ups} ${v.name}`);
+				const d = await conn.readLine();
+				const dt = tokenize(d);
+				if (dt[0] === 'DESC' && dt.length >= 4) v.description = dt[3];
+				conn.write(`GET TYPE ${ups} ${v.name}`);
+				const t = await conn.readLine();
+				const tt = tokenize(t);
+				if (tt[0] === 'TYPE' && tt.length >= 3) v.type = tt.slice(3).join(' ') || tt[2];
+			} catch {
+				/* best-effort enrichment */
+			}
+		}
+		return { commands, rw };
+	});
+}
+
+/** Run an instant command (requires a NUT user with the relevant instcmds permission). */
+export async function runCommand(target: NutTarget, ups: string, command: string): Promise<void> {
+	return withConn(target, async (conn) => {
+		await authenticate(conn, target);
+		conn.write(`INSTCMD ${ups} ${command}`);
+		const r = await conn.readLine();
+		if (!r.startsWith('OK')) throw new Error(`INSTCMD ${command} failed: ${r}`);
+	});
+}
+
+/** Set a writable variable (requires a NUT user with SET permission). */
+export async function setVariable(
+	target: NutTarget,
+	ups: string,
+	name: string,
+	value: string
+): Promise<void> {
+	return withConn(target, async (conn) => {
+		await authenticate(conn, target);
+		conn.write(`SET VAR ${ups} ${name} "${value.replace(/(["\\])/g, '\\$1')}"`);
+		const r = await conn.readLine();
+		if (!r.startsWith('OK')) throw new Error(`SET ${name}=${value} failed: ${r}`);
+	});
+}
+
+/** List UPS names known to upsd (used for diagnostics / setup). */
+export async function listUps(target: NutTarget): Promise<string[]> {
+	return withConn(target, async (conn) => {
+		const rows = await readList(conn, 'UPS', '');
+		return rows.filter((r) => r[0] === 'UPS' && r.length >= 2).map((r) => r[1]);
+	});
+}

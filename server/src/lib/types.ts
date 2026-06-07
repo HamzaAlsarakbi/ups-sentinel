@@ -1,0 +1,103 @@
+// Shared types used by both server and client code (type-only — no runtime imports).
+
+export interface UpsSnapshot {
+	/** True when upsd/driver responded on the last poll. */
+	reachable: boolean;
+	/** Raw NUT status tokens, e.g. ["OL"], ["OB", "LB"]. */
+	status: string[];
+	online: boolean; // OL present
+	onBattery: boolean; // OB present
+	lowBattery: boolean; // LB present
+	charge: number | null; // battery.charge (%)
+	runtime: number | null; // battery.runtime (seconds)
+	load: number | null; // ups.load (%)
+	realpowerNominal: number | null; // ups.realpower.nominal (W)
+	inputVoltage: number | null;
+	outputVoltage: number | null;
+	batteryVoltage: number | null;
+	beeper: string | null; // ups.beeper.status
+	testResult: string | null; // ups.test.result
+	model: string | null;
+	mfr: string | null;
+	serial: string | null;
+	/** Full variable map straight from NUT. */
+	vars: Record<string, string>;
+	updatedAt: number; // epoch ms
+	error?: string;
+}
+
+export interface UpsCapabilities {
+	commands: string[]; // from LIST CMD
+	rw: RwVariable[]; // from LIST RW
+}
+
+export interface RwVariable {
+	name: string;
+	value: string;
+	type?: string;
+	description?: string;
+}
+
+export interface Client {
+	id: string;
+	name: string;
+	mac: string; // for Wake-on-LAN
+	ip: string; // for agent shutdown + reachability
+	agentPort: number; // agent HTTP port (default 8765)
+	agentToken: string; // bearer token shared with the agent
+	broadcastAddr: string; // WoL broadcast address (default 255.255.255.255)
+	wolPort: number; // WoL UDP port (default 9)
+	shutdownOrder: number; // lower = shut down first
+	shutdownDelaySec: number; // wait this long after issuing before next client
+	enabled: boolean; // include in automatic on-battery shutdown
+	os: string; // informational, e.g. "linux"
+	notes: string;
+}
+
+export type ClientHealth = 'online' | 'offline' | 'unknown';
+
+export interface ClientStatus {
+	id: string;
+	health: ClientHealth;
+	lastHeartbeat: number | null; // epoch ms
+	agentVersion: string | null;
+	reachable: boolean; // TCP reachability fallback
+	lastShutdownAt: number | null;
+	lastWakeAt: number | null;
+}
+
+export interface Settings {
+	/** Master switch for automatic shutdown on battery. */
+	autoShutdownEnabled: boolean;
+	/** Seconds on battery before shutdown is triggered (the grace period). */
+	onBatteryGraceSec: number;
+	/** Also trigger immediately when the UPS reports LB (low battery). */
+	triggerOnLowBattery: boolean;
+	/** Trigger when battery.charge falls to/below this percent (0 = disabled). */
+	chargeThresholdPct: number;
+	/** Trigger when battery.runtime falls to/below this many seconds (0 = disabled). */
+	runtimeThresholdSec: number;
+	/** After all clients are shut down, run the configured self-shutdown command on the host. */
+	shutdownSelf: boolean;
+}
+
+export interface LogEntry {
+	ts: number;
+	level: 'info' | 'warn' | 'error';
+	msg: string;
+}
+
+/** The full state object pushed to the browser over SSE. */
+export interface SentinelState {
+	ups: UpsSnapshot | null;
+	capabilities: UpsCapabilities | null;
+	clients: Array<Client & { status: ClientStatus }>;
+	settings: Settings;
+	policy: {
+		onBatterySince: number | null;
+		triggered: boolean;
+		nextActionAt: number | null;
+		message: string;
+	};
+	log: LogEntry[];
+}

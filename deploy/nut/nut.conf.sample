@@ -1,0 +1,8 @@
+# /etc/nut/nut.conf
+#
+# standalone = driver + upsd + upsmon all on this one host (Sentinel reads upsd
+# locally and uses its own agents to shut down clients).
+#
+# Use netserver instead if you ALSO want other machines to run NUT secondaries
+# (upsmon) connecting to this host — see deploy/nut/upsd.conf.sample LISTEN.
+MODE=standalone

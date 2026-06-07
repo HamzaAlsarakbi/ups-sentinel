@@ -1,0 +1,19 @@
+# Client-side agent. Install the binary to /usr/local/bin and edit the env file.
+# See deploy/agent-install.sh for an automated installer.
+[Unit]
+Description=UPS Sentinel client agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/ups-sentinel-agent.env
+ExecStart=/usr/local/bin/ups-sentinel-agent
+Restart=on-failure
+RestartSec=5
+# The agent must be able to run the shutdown command. Either run as root, or
+# grant a polkit/sudoers rule for `systemctl poweroff` and run as a dedicated user.
+User=root
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,19 @@
+# /etc/ups-sentinel-agent.env  — client agent configuration
+
+# Address the agent listens on for shutdown requests from the Sentinel server.
+AGENT_LISTEN=:8765
+
+# Shared secret. Must match the "Agent token" you set for this machine in the
+# Sentinel dashboard. Generate with: openssl rand -hex 24
+AGENT_TOKEN=changeme
+
+# Enable heartbeat reporting (so the dashboard shows this machine as online).
+# AGENT_SERVER is the Sentinel server URL; AGENT_ID is the client id shown in
+# the dashboard (or copy it from the URL when editing the client).
+AGENT_SERVER=http://golem.local:3000
+AGENT_ID=
+
+# Command used to power the machine off.
+AGENT_SHUTDOWN_CMD=systemctl poweroff
+
+AGENT_HEARTBEAT=15s

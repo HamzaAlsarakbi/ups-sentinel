@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import type { Client } from '$lib/types';
 
 // --- mocks for clients.ts dependencies ---
@@ -34,7 +34,7 @@ vi.mock('node:net', () => {
 	return { default: { Socket: FakeNetSocket } };
 });
 
-import { recordHeartbeat, statusOf, refreshReachability, wake, shutdown } from './clients';
+import { recordHeartbeat, statusOf, refreshReachability, wake, shutdown, ping } from './clients';
 
 function mkClient(over: Partial<Client> = {}): Client {
 	return {
@@ -165,5 +165,69 @@ describe('shutdown', () => {
 		vi.stubGlobal('fetch', fetchMock);
 		await expect(shutdown(mkClient())).rejects.toThrow(/503/);
 		vi.unstubAllGlobals();
+	});
+});
+
+describe('ping', () => {
+	afterEach(() => vi.unstubAllGlobals());
+
+	it('throws when the client has no IP', async () => {
+		await expect(ping(mkClient({ ip: '' }))).rejects.toThrow(/no IP/);
+	});
+
+	it('GETs the agent /status and reports reachable with latency and version', async () => {
+		const fetchMock = vi.fn().mockResolvedValue({
+			ok: true,
+			status: 200,
+			json: async () => ({ status: 'ok', version: '1.2.3', hostname: 'test-box' })
+		});
+		vi.stubGlobal('fetch', fetchMock);
+		const c = mkClient();
+		const r = await ping(c);
+		expect(fetchMock).toHaveBeenCalledWith(
+			'http://192.168.1.50:8765/status',
+			expect.objectContaining({ signal: expect.anything() })
+		);
+		expect(r.ok).toBe(true);
+		expect(r.version).toBe('1.2.3');
+		expect(r.hostname).toBe('test-box');
+		expect(r.latencyMs).toBeTypeOf('number');
+		// A successful ping marks the client reachable (so the badge flips online)
+		// and records the reported agent version.
+		const st = statusOf(c);
+		expect(st.reachable).toBe(true);
+		expect(st.agentVersion).toBe('1.2.3');
+	});
+
+	it('reports unreachable (ok:false) when the agent returns a non-2xx', async () => {
+		const fetchMock = vi.fn().mockResolvedValue({ ok: false, status: 500, json: async () => ({}) });
+		vi.stubGlobal('fetch', fetchMock);
+		const c = mkClient();
+		const r = await ping(c);
+		expect(r.ok).toBe(false);
+		expect(r.status).toBe(500);
+		expect(r.error).toMatch(/500/);
+		expect(statusOf(c).reachable).toBe(false);
+	});
+
+	it('reports unreachable when the connection fails, without throwing', async () => {
+		const fetchMock = vi.fn().mockRejectedValue(new Error('ECONNREFUSED'));
+		vi.stubGlobal('fetch', fetchMock);
+		const c = mkClient();
+		const r = await ping(c);
+		expect(r.ok).toBe(false);
+		expect(r.status).toBeNull();
+		expect(r.error).toMatch(/ECONNREFUSED/);
+		expect(statusOf(c).reachable).toBe(false);
+	});
+
+	it('maps an aborted (timed-out) request to a friendly reason', async () => {
+		const abortErr = new Error('aborted');
+		abortErr.name = 'AbortError';
+		const fetchMock = vi.fn().mockRejectedValue(abortErr);
+		vi.stubGlobal('fetch', fetchMock);
+		const r = await ping(mkClient());
+		expect(r.ok).toBe(false);
+		expect(r.error).toBe('timed out');
 	});
 });

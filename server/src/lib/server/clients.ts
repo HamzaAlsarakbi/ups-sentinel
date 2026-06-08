@@ -125,3 +125,63 @@ export async function shutdown(client: Client): Promise<void> {
 		clearTimeout(timer);
 	}
 }
+
+export interface PingResult {
+	ok: boolean;
+	/** HTTP status from the agent, or null if we never got a response. */
+	status: number | null;
+	version: string | null;
+	hostname: string | null;
+	/** Round-trip time in ms. */
+	latencyMs: number;
+	/** Human-readable failure reason when ok is false. */
+	error: string | null;
+}
+
+/**
+ * Manually probe a client's agent over HTTP (`GET /status`) and update its
+ * reachability. Unlike the passive heartbeat, this is an active check the user
+ * can trigger from the dashboard to confirm the server can reach the machine
+ * right now. Always resolves — failures come back as `ok: false`.
+ */
+export async function ping(client: Client): Promise<PingResult> {
+	if (!client.ip) throw new Error(`${client.name}: no IP configured`);
+	const url = `http://${client.ip}:${client.agentPort}/status`;
+	const controller = new AbortController();
+	const timer = setTimeout(() => controller.abort(), 4000);
+	const started = Date.now();
+	try {
+		const res = await fetch(url, { signal: controller.signal });
+		const latencyMs = Date.now() - started;
+		const s = rt(client.id);
+		if (!res.ok) {
+			s.reachable = false;
+			bus.log('warn', `Ping of ${client.name} returned HTTP ${res.status}`);
+			return { ok: false, status: res.status, version: null, hostname: null, latencyMs, error: `HTTP ${res.status}` };
+		}
+		const body = (await res.json().catch(() => ({}))) as { version?: string; hostname?: string };
+		s.reachable = true;
+		if (body.version) s.agentVersion = body.version;
+		bus.log('info', `Ping of ${client.name} ok (${latencyMs}ms, agent ${body.version ?? '?'})`);
+		return {
+			ok: true,
+			status: res.status,
+			version: body.version ?? null,
+			hostname: body.hostname ?? null,
+			latencyMs,
+			error: null
+		};
+	} catch (err) {
+		const latencyMs = Date.now() - started;
+		rt(client.id).reachable = false;
+		const e = err as Error & { cause?: { code?: string } };
+		// Node's fetch reports connection failures as a generic "fetch failed";
+		// the real reason (ECONNREFUSED, EHOSTUNREACH, ...) is on err.cause.code.
+		const reason =
+			e.name === 'AbortError' ? 'timed out' : e.cause?.code ?? e.message;
+		bus.log('warn', `Ping of ${client.name} failed: ${reason}`);
+		return { ok: false, status: null, version: null, hostname: null, latencyMs, error: reason };
+	} finally {
+		clearTimeout(timer);
+	}
+}

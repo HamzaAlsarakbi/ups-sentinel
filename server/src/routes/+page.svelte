@@ -170,6 +170,23 @@
 		withBusy('wake:' + c.id, () => api(`/api/clients/${c.id}/wake`, 'POST'));
 	}
 
+	// Last manual ping result per client, shown inline next to the machine.
+	let pingMsg: Record<string, { ok: boolean; text: string }> = $state({});
+
+	function pingClient(c: Client) {
+		withBusy('ping:' + c.id, async () => {
+			const r = await api(`/api/clients/${c.id}/ping`, 'POST');
+			pingMsg = {
+				...pingMsg,
+				[c.id]: r.ok
+					? { ok: true, text: `reachable · ${r.latencyMs}ms${r.version ? ` · agent ${r.version}` : ''}` }
+					: { ok: false, text: `unreachable · ${r.error ?? 'no response'}` }
+			};
+			// Pull fresh state so the health badge reflects the new reachability.
+			await refresh();
+		});
+	}
+
 	function shutdownClient(c: Client) {
 		if (!confirm(`Send shutdown to "${c.name}"?`)) return;
 		withBusy('off:' + c.id, () => api(`/api/clients/${c.id}/shutdown`, 'POST'));
@@ -346,12 +363,20 @@
 							{#if !c.enabled}<span class="badge muted sm">excluded</span>{/if}
 							{#if c.notes}<div class="muted" style="font-size:0.78rem">{c.notes}</div>{/if}
 						</td>
-						<td><span class="badge {clientBadge(c.status.health)}"><span class="dot"></span>{c.status.health}</span></td>
+						<td>
+							<span class="badge {clientBadge(c.status.health)}"><span class="dot"></span>{c.status.health}</span>
+							{#if pingMsg[c.id]}
+								<div class="ping-result {pingMsg[c.id].ok ? 'ok' : 'bad'}">
+									{pingMsg[c.id].ok ? '✓' : '✕'} {pingMsg[c.id].text}
+								</div>
+							{/if}
+						</td>
 						<td class="muted" style="font-size:0.82rem">{c.ip || '—'}<br />{c.mac}</td>
 						<td>{c.shutdownOrder} <span class="muted">/{c.shutdownDelaySec}s</span></td>
 						<td class="muted" style="font-size:0.82rem">{fmtTime(c.status.lastHeartbeat)}{#if c.status.agentVersion}<br />agent {c.status.agentVersion}{/if}</td>
 						<td>
 							<div class="btn-group">
+								<button class="sm" disabled={busy['ping:' + c.id]} onclick={() => pingClient(c)}>{busy['ping:' + c.id] ? 'Pinging…' : 'Ping'}</button>
 								<button class="sm" disabled={busy['wake:' + c.id]} onclick={() => wake(c)}>Wake</button>
 								<button class="sm danger" disabled={busy['off:' + c.id]} onclick={() => shutdownClient(c)}>Shutdown</button>
 								<button class="sm" onclick={() => editClient(c)}>Edit</button>

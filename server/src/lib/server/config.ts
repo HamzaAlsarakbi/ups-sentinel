@@ -34,6 +34,13 @@ export const config = {
 	uiPassword: str('SENTINEL_PASSWORD', ''),
 	/** Bearer token required for machine-to-machine endpoints (NUT hook, agent heartbeat). */
 	apiToken: str('SENTINEL_API_TOKEN', ''),
+	/**
+	 * Mark the session cookie `Secure`. Defaults to OFF because the homelab
+	 * default is plain HTTP on a LAN (e.g. http://golem:3000) — a Secure cookie
+	 * is silently dropped by the browser over HTTP, which bounces the user back
+	 * to /login. Set COOKIE_SECURE=true when serving the dashboard over HTTPS.
+	 */
+	cookieSecure: bool('COOKIE_SECURE', false),
 	/** Optional command run on the host after clients are shut down (e.g. for golem itself). */
 	selfShutdownCmd: str('SELF_SHUTDOWN_CMD', ''),
 	/** Mark a client offline if no heartbeat within this many ms. */

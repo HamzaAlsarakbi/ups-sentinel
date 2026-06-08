@@ -10,6 +10,9 @@ declare global {
 		// interface PageState {}
 		// interface Platform {}
 	}
+
+	/** ISO 8601 build timestamp, injected by Vite `define` (see vite.config.ts). */
+	const __BUILD_TIME__: string;
 }
 
 export {};

@@ -7,7 +7,8 @@ async function loadConfig(env: Record<string, string | undefined>) {
 	vi.resetModules();
 	for (const k of Object.keys(process.env)) {
 		if (k.startsWith('NUT_') || k.startsWith('SENTINEL_') || k.startsWith('POLL_') ||
-			k === 'DATA_DIR' || k === 'SELF_SHUTDOWN_CMD' || k === 'HEARTBEAT_TIMEOUT_MS') {
+			k === 'DATA_DIR' || k === 'SELF_SHUTDOWN_CMD' || k === 'HEARTBEAT_TIMEOUT_MS' ||
+			k === 'COOKIE_SECURE') {
 			delete process.env[k];
 		}
 	}
@@ -29,6 +30,24 @@ describe('config defaults', () => {
 		expect(config.pollIntervalMs).toBe(3000);
 		expect(config.uiPassword).toBe('');
 		expect(config.heartbeatTimeoutMs).toBe(45000);
+		// Secure cookies are OFF by default so login works on a plain-HTTP LAN.
+		expect(config.cookieSecure).toBe(false);
+	});
+});
+
+describe('boolean parsing (COOKIE_SECURE)', () => {
+	it('defaults to false', async () => {
+		expect((await loadConfig({})).cookieSecure).toBe(false);
+	});
+	it('accepts the documented truthy spellings', async () => {
+		for (const v of ['1', 'true', 'TRUE', 'yes', 'on']) {
+			expect((await loadConfig({ COOKIE_SECURE: v })).cookieSecure).toBe(true);
+		}
+	});
+	it('treats anything else as false', async () => {
+		for (const v of ['0', 'false', 'no', 'off', '', 'nope']) {
+			expect((await loadConfig({ COOKIE_SECURE: v })).cookieSecure).toBe(false);
+		}
 	});
 });
 

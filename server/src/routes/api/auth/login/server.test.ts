@@ -7,22 +7,29 @@ vi.mock('$lib/server/auth', () => ({
 	login: h.login
 }));
 
+// The `secure` flag is now driven by config, not url.protocol — the latter is
+// unreliable under adapter-node (defaults to "https:" even on plain HTTP).
+const cfg = vi.hoisted(() => ({ config: { cookieSecure: false } }));
+vi.mock('$lib/server/config', () => cfg);
+
 import { POST } from './+server';
 
 type Cookies = { set: ReturnType<typeof vi.fn> };
 
-function mkEvent(over: { password?: string; url?: string } = {}) {
+function mkEvent(over: { password?: string } = {}) {
 	const cookies: Cookies = { set: vi.fn() };
 	const event = {
 		request: { json: async () => ({ password: over.password ?? 'pw' }) },
-		cookies,
-		url: new URL(over.url ?? 'http://golem:3000/api/auth/login')
+		cookies
 	};
-	// The handler only uses request/cookies/url.
+	// The handler only uses request/cookies.
 	return { event: event as unknown as Parameters<typeof POST>[0], cookies };
 }
 
-beforeEach(() => vi.clearAllMocks());
+beforeEach(() => {
+	vi.clearAllMocks();
+	cfg.config.cookieSecure = false;
+});
 
 describe('POST /api/auth/login', () => {
 	it('returns ok without a cookie when auth is disabled', async () => {
@@ -40,27 +47,62 @@ describe('POST /api/auth/login', () => {
 		await expect(POST(event)).rejects.toMatchObject({ status: 401 });
 	});
 
-	it('sets a NON-secure cookie over plain HTTP (the LAN login fix)', async () => {
+	it('tolerates a malformed JSON body and rejects as a bad password', async () => {
+		h.authEnabled.mockReturnValue(true);
+		h.login.mockReturnValue(null);
+		const cookies: Cookies = { set: vi.fn() };
+		const event = {
+			request: { json: async () => Promise.reject(new Error('bad json')) },
+			cookies
+		} as unknown as Parameters<typeof POST>[0];
+		await expect(POST(event)).rejects.toMatchObject({ status: 401 });
+		// Falls back to login(""), never sets a cookie.
+		expect(h.login).toHaveBeenCalledWith('');
+		expect(cookies.set).not.toHaveBeenCalled();
+	});
+
+	it('sets a NON-secure cookie by default (the LAN-over-HTTP login fix)', async () => {
 		h.authEnabled.mockReturnValue(true);
 		h.login.mockReturnValue('tok123');
-		const { event, cookies } = mkEvent({ url: 'http://golem:3000/api/auth/login' });
-		await POST(event);
+		cfg.config.cookieSecure = false;
+		const { event, cookies } = mkEvent();
+		const res = await POST(event);
+		expect(res.status).toBe(200);
 		expect(cookies.set).toHaveBeenCalledWith(
 			'sentinel_session',
 			'tok123',
-			expect.objectContaining({ path: '/', httpOnly: true, sameSite: 'lax', secure: false })
+			expect.objectContaining({
+				path: '/',
+				httpOnly: true,
+				sameSite: 'lax',
+				secure: false,
+				maxAge: 60 * 60 * 24 * 30
+			})
 		);
 	});
 
-	it('sets a secure cookie when served over HTTPS', async () => {
+	it('sets a Secure cookie when COOKIE_SECURE is enabled (HTTPS deploys)', async () => {
 		h.authEnabled.mockReturnValue(true);
 		h.login.mockReturnValue('tok123');
-		const { event, cookies } = mkEvent({ url: 'https://sentinel.example.com/api/auth/login' });
+		cfg.config.cookieSecure = true;
+		const { event, cookies } = mkEvent();
 		await POST(event);
 		expect(cookies.set).toHaveBeenCalledWith(
 			'sentinel_session',
 			'tok123',
 			expect.objectContaining({ secure: true })
 		);
+	});
+
+	it('coerces a missing password field to an empty string', async () => {
+		h.authEnabled.mockReturnValue(true);
+		h.login.mockReturnValue(null);
+		const cookies: Cookies = { set: vi.fn() };
+		const event = {
+			request: { json: async () => ({}) },
+			cookies
+		} as unknown as Parameters<typeof POST>[0];
+		await expect(POST(event)).rejects.toMatchObject({ status: 401 });
+		expect(h.login).toHaveBeenCalledWith('');
 	});
 });

@@ -77,8 +77,13 @@
 	// ---------- clients ----------
 	let dialog: HTMLDialogElement | undefined = $state();
 	let editing: Partial<Client> | null = $state(null);
+	// The agent id is masked by default and revealed/copied on demand.
+	let showAgentId = $state(false);
+	let copiedId = $state(false);
 
 	function newClient() {
+		showAgentId = false;
+		copiedId = false;
 		editing = {
 			name: '',
 			mac: '',
@@ -97,8 +102,48 @@
 	}
 
 	function editClient(c: Client) {
+		showAgentId = false;
+		copiedId = false;
 		editing = { ...c };
 		dialog?.showModal();
+	}
+
+	/**
+	 * Copy text to the clipboard. navigator.clipboard is undefined in a
+	 * non-secure context — i.e. the default plain-HTTP LAN deployment — so fall
+	 * back to a hidden <textarea> + execCommand, which works over HTTP.
+	 */
+	async function copyToClipboard(text: string): Promise<boolean> {
+		try {
+			if (window.isSecureContext && navigator.clipboard?.writeText) {
+				await navigator.clipboard.writeText(text);
+				return true;
+			}
+		} catch {
+			// fall through to the legacy path
+		}
+		try {
+			const ta = document.createElement('textarea');
+			ta.value = text;
+			ta.style.position = 'fixed';
+			ta.style.opacity = '0';
+			document.body.appendChild(ta);
+			ta.focus();
+			ta.select();
+			const ok = document.execCommand('copy');
+			document.body.removeChild(ta);
+			return ok;
+		} catch {
+			return false;
+		}
+	}
+
+	async function copyAgentId() {
+		if (!editing?.id) return;
+		if (await copyToClipboard(editing.id)) {
+			copiedId = true;
+			setTimeout(() => (copiedId = false), 1500);
+		}
 	}
 
 	async function saveClient() {
@@ -338,6 +383,26 @@
 <dialog bind:this={dialog}>
 	{#if editing}
 		<h2 style="margin-top:0">{editing.id ? 'Edit' : 'Add'} machine</h2>
+		{#if editing.id}
+			<label class="field">
+				<span>Agent ID <span class="hint">— set this as <code>AGENT_ID</code> on the host</span></span>
+				<div class="agent-id">
+					<input
+						class="id-input"
+						readonly
+						type={showAgentId ? 'text' : 'password'}
+						value={editing.id}
+						aria-label="Agent ID"
+					/>
+					<button type="button" class="sm" onclick={() => (showAgentId = !showAgentId)}>
+						{showAgentId ? 'Hide' : 'Show'}
+					</button>
+					<button type="button" class="sm" onclick={copyAgentId}>
+						{copiedId ? 'Copied ✓' : 'Copy'}
+					</button>
+				</div>
+			</label>
+		{/if}
 		<label class="field"><span>Name</span><input bind:value={editing.name} placeholder="workstation-1" /></label>
 		<div class="row">
 			<label class="field" style="flex:1"><span>MAC address (for Wake-on-LAN)</span><input bind:value={editing.mac} placeholder="aa:bb:cc:dd:ee:ff" /></label>

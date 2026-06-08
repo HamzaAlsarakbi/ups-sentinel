@@ -8,8 +8,9 @@ AGENT_LISTEN=:8765
 AGENT_TOKEN=changeme
 
 # Enable heartbeat reporting (so the dashboard shows this machine as online).
-# AGENT_SERVER is the Sentinel server URL; AGENT_ID is the client id shown in
-# the dashboard (or copy it from the URL when editing the client).
+# AGENT_SERVER is the Sentinel server URL. AGENT_ID is this machine's client id:
+# add the machine in the dashboard, re-open it for editing, then reveal and copy
+# the "Agent ID" field at the top of the dialog.
 AGENT_SERVER=http://golem.local:3000
 AGENT_ID=
 

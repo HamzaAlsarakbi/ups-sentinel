@@ -286,3 +286,20 @@ dialog::backdrop {
 	color: var(--muted);
 	margin-top: 0.4rem;
 }
+.hint code {
+	font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+	font-size: 0.9em;
+}
+.agent-id {
+	display: flex;
+	gap: 0.4rem;
+	align-items: stretch;
+}
+.agent-id .id-input {
+	flex: 1;
+	font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+}
+.agent-id button.sm {
+	flex: 0 0 auto;
+	white-space: nowrap;
+}

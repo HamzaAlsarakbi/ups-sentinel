@@ -1,0 +1,14 @@
+# Local build override for the Sentinel server.
+#
+# Use this when you want to build from source instead of pulling the published
+# GHCR image (e.g. testing local changes before pushing):
+#
+#   docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
+#
+# The base docker-compose.yml pulls ghcr.io/hamzaalsarakbi/ups-sentinel; this
+# override points the same service at the local Dockerfile instead.
+
+services:
+  sentinel:
+    build:
+      context: ../server

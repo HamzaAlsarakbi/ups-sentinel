@@ -8,11 +8,16 @@
 #   - reach client agents directly
 #
 # Copy deploy/sentinel.env.example to deploy/sentinel.env and edit it first.
+#
+# This pulls the prebuilt image published by CI to GHCR — the host never builds.
+#   docker compose pull && docker compose up -d
+# Pin a specific version by overriding SENTINEL_TAG (e.g. SENTINEL_TAG=v0.1.0).
+# To build locally instead, add the override file:
+#   docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
 
 services:
   sentinel:
-    build:
-      context: ../server
+    image: ghcr.io/hamzaalsarakbi/ups-sentinel:${SENTINEL_TAG:-latest}
     container_name: ups-sentinel
     network_mode: host
     env_file:

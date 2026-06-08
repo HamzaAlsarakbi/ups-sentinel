@@ -1,8 +1,14 @@
 # --- build stage ---
 FROM node:24-alpine AS build
 WORKDIR /app
+# Don't block on corepack's "about to download" prompt in non-interactive builds,
+# and let `pnpm prune` remove node_modules without a TTY (CI=true).
+ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
+    CI=true
 RUN corepack enable
-COPY package.json pnpm-lock.yaml* ./
+# Copy package.json first so corepack resolves the pinned pnpm (packageManager
+# field). .npmrc carries engine-strict and any install policy.
+COPY package.json pnpm-lock.yaml* .npmrc* ./
 RUN pnpm install --frozen-lockfile || pnpm install
 COPY . .
 RUN pnpm build && pnpm prune --prod

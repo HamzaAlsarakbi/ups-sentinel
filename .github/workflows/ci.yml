@@ -1,0 +1,113 @@
+name: CI
+
+# Build + test the server and agent, then publish the server image to GHCR.
+# Tests run on every push and PR. The image is published only on pushes to
+# main and on version tags (v*), never on pull requests.
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+
+# Cancel superseded runs on the same ref to save minutes.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # ghcr.io/<owner>/<repo> — metadata-action lowercases this for us.
+  IMAGE_NAME: ${{ github.repository }}
+
+jobs:
+  test-server:
+    name: Server — type-check & build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@v4
+
+      # Install pnpm BEFORE setup-node so its pnpm cache can find it. Pinned to
+      # match the "packageManager" field in server/package.json (and the lockfile).
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.26.1
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: server/pnpm-lock.yaml
+
+      - run: pnpm install --frozen-lockfile
+
+      - run: pnpm check
+
+      - run: pnpm build
+
+  test-agent:
+    name: Agent — vet & cross-compile
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: agent
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          # Agent is stdlib-only (no go.sum), so module caching has nothing to do.
+          cache: false
+
+      - run: go vet ./...
+
+      # Cross-compile both targets the README promises (amd64 + arm64).
+      - run: GOOS=linux GOARCH=amd64 go build -o /dev/null ./...
+      - run: GOOS=linux GOARCH=arm64 go build -o /dev/null ./...
+
+  publish:
+    name: Publish server image to GHCR
+    needs: [test-server, test-agent]
+    # Skip on PRs (no push to the registry from forks / untrusted code).
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Derive image tags
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ env.IMAGE_NAME }}
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=sha,format=short
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: ./server
+          file: ./server/Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

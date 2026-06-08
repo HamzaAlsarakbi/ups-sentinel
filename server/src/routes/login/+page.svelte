@@ -7,7 +7,9 @@
 
 	onMount(() => {
 		const p = new URLSearchParams(location.search).get('redirect');
-		if (p) redirectTo = p;
+		// Only honour internal paths ("/foo"), never "//host" or "https://host",
+		// so a crafted ?redirect= can't bounce a signed-in user to another site.
+		if (p && p.startsWith('/') && !p.startsWith('//')) redirectTo = p;
 	});
 
 	async function submit(e: Event) {

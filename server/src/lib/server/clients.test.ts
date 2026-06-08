@@ -1,0 +1,169 @@
+import { describe, it, expect, beforeEach, vi } from 'vitest';
+import type { Client } from '$lib/types';
+
+// --- mocks for clients.ts dependencies ---
+vi.mock('./config', () => ({ config: { heartbeatTimeoutMs: 45000 } }));
+vi.mock('./events', () => ({ bus: { log: vi.fn() } }));
+
+const sendMagicPacket = vi.fn().mockResolvedValue(undefined);
+vi.mock('./wol', () => ({ sendMagicPacket: (...a: unknown[]) => sendMagicPacket(...a) }));
+
+const getClient = vi.fn();
+const getClients = vi.fn(() => [] as Client[]);
+vi.mock('./store', () => ({
+	getClient: (id: string) => getClient(id),
+	getClients: () => getClients()
+}));
+
+// Fake net.Socket whose connect() outcome is steered by `netState.probeResult`.
+// Held in vi.hoisted so the hoisted vi.mock factory can reach it without a TDZ.
+const netState = vi.hoisted(() => ({ probeResult: 'connect' as 'connect' | 'timeout' | 'error' }));
+vi.mock('node:net', () => {
+	class FakeNetSocket {
+		h: Record<string, () => void> = {};
+		setTimeout() {}
+		once(ev: string, cb: () => void) {
+			this.h[ev] = cb;
+			return this;
+		}
+		connect() {
+			queueMicrotask(() => this.h[netState.probeResult]?.());
+		}
+		destroy() {}
+	}
+	return { default: { Socket: FakeNetSocket } };
+});
+
+import { recordHeartbeat, statusOf, refreshReachability, wake, shutdown } from './clients';
+
+function mkClient(over: Partial<Client> = {}): Client {
+	return {
+		id: 'id-' + Math.random().toString(36).slice(2),
+		name: 'box',
+		mac: '01:02:03:04:05:06',
+		ip: '192.168.1.50',
+		agentPort: 8765,
+		agentToken: 'tok',
+		broadcastAddr: '255.255.255.255',
+		wolPort: 9,
+		shutdownOrder: 100,
+		shutdownDelaySec: 0,
+		enabled: true,
+		os: 'linux',
+		notes: '',
+		...over
+	};
+}
+
+beforeEach(() => {
+	vi.clearAllMocks();
+	netState.probeResult = 'connect';
+});
+
+describe('recordHeartbeat', () => {
+	it('returns false for an unknown client', () => {
+		getClient.mockReturnValue(undefined);
+		expect(recordHeartbeat('nope', 'tok')).toBe(false);
+	});
+
+	it('returns false on a wrong token', () => {
+		const c = mkClient();
+		getClient.mockReturnValue(c);
+		expect(recordHeartbeat(c.id, 'wrong')).toBe(false);
+	});
+
+	it('accepts a correct token and marks the client online', () => {
+		const c = mkClient();
+		getClient.mockReturnValue(c);
+		expect(recordHeartbeat(c.id, 'tok', '1.2.3')).toBe(true);
+		const status = statusOf(c);
+		expect(status.health).toBe('online');
+		expect(status.agentVersion).toBe('1.2.3');
+		expect(status.lastHeartbeat).toBeTypeOf('number');
+	});
+});
+
+describe('statusOf', () => {
+	it('is unknown for a client with no heartbeat and no reachability', () => {
+		expect(statusOf(mkClient()).health).toBe('unknown');
+	});
+});
+
+describe('refreshReachability', () => {
+	it('marks reachable without probing when a heartbeat is fresh', async () => {
+		const c = mkClient();
+		getClient.mockReturnValue(c);
+		recordHeartbeat(c.id, 'tok');
+		getClients.mockReturnValue([c]);
+		await refreshReachability();
+		expect(statusOf(c).reachable).toBe(true);
+	});
+
+	it('probes the agent port and reports a successful connection', async () => {
+		const c = mkClient();
+		netState.probeResult = 'connect';
+		getClients.mockReturnValue([c]);
+		await refreshReachability();
+		expect(statusOf(c).reachable).toBe(true);
+	});
+
+	it('reports unreachable when the probe times out', async () => {
+		const c = mkClient({ ip: '10.0.0.9' });
+		netState.probeResult = 'timeout';
+		getClients.mockReturnValue([c]);
+		await refreshReachability();
+		expect(statusOf(c).reachable).toBe(false);
+	});
+
+	it('treats a client with no IP as unreachable', async () => {
+		const c = mkClient({ ip: '' });
+		getClients.mockReturnValue([c]);
+		await refreshReachability();
+		expect(statusOf(c).reachable).toBe(false);
+	});
+});
+
+describe('wake', () => {
+	it('sends a magic packet to the client MAC with its WoL settings', async () => {
+		const c = mkClient({ broadcastAddr: '192.168.1.255', wolPort: 7 });
+		await wake(c);
+		expect(sendMagicPacket).toHaveBeenCalledWith(c.mac, { address: '192.168.1.255', port: 7 });
+	});
+});
+
+describe('shutdown', () => {
+	it('throws when the client has no IP', async () => {
+		await expect(shutdown(mkClient({ ip: '' }))).rejects.toThrow(/no IP/);
+	});
+
+	it('throws when the client has no agent token', async () => {
+		await expect(shutdown(mkClient({ agentToken: '' }))).rejects.toThrow(/no agent token/);
+	});
+
+	it('POSTs to the agent and succeeds on a 2xx', async () => {
+		const fetchMock = vi.fn().mockResolvedValue({ ok: true });
+		vi.stubGlobal('fetch', fetchMock);
+		const c = mkClient();
+		await shutdown(c);
+		expect(fetchMock).toHaveBeenCalledWith(
+			'http://192.168.1.50:8765/shutdown',
+			expect.objectContaining({
+				method: 'POST',
+				headers: { authorization: 'Bearer tok' }
+			})
+		);
+		expect(statusOf(c).lastShutdownAt).toBeTypeOf('number');
+		vi.unstubAllGlobals();
+	});
+
+	it('throws when the agent returns a non-2xx', async () => {
+		const fetchMock = vi.fn().mockResolvedValue({
+			ok: false,
+			status: 503,
+			text: async () => 'busy'
+		});
+		vi.stubGlobal('fetch', fetchMock);
+		await expect(shutdown(mkClient())).rejects.toThrow(/503/);
+		vi.unstubAllGlobals();
+	});
+});

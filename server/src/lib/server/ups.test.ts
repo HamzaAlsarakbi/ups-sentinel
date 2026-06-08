@@ -1,0 +1,144 @@
+import { describe, it, expect, beforeEach, vi } from 'vitest';
+
+const h = vi.hoisted(() => ({
+	readVars: vi.fn(),
+	readCapabilities: vi.fn(),
+	runCommand: vi.fn().mockResolvedValue(undefined),
+	setVariable: vi.fn().mockResolvedValue(undefined),
+	refreshReachability: vi.fn().mockResolvedValue(undefined),
+	evaluate: vi.fn()
+}));
+
+vi.mock('./nut', () => ({
+	readVars: h.readVars,
+	readCapabilities: h.readCapabilities,
+	runCommand: h.runCommand,
+	setVariable: h.setVariable
+}));
+vi.mock('./store', () => ({
+	getClients: () => [{ id: 'c1', name: 'box', shutdownOrder: 1 }],
+	getSettings: () => ({ autoShutdownEnabled: true })
+}));
+vi.mock('./clients', () => ({
+	refreshReachability: h.refreshReachability,
+	statusOf: (c: { id: string }) => ({ id: c.id, health: 'unknown' })
+}));
+vi.mock('./policy', () => ({
+	evaluate: h.evaluate,
+	getPolicyState: () => ({ onBatterySince: null, triggered: false, nextActionAt: null, message: 'ok' })
+}));
+vi.mock('./events', () => ({
+	bus: { log: vi.fn(), publishState: vi.fn(), recentLog: () => [] }
+}));
+vi.mock('./config', () => ({
+	config: {
+		nut: { host: '127.0.0.1', port: 3493, ups: 'cyberpower', username: '', password: '' },
+		pollIntervalMs: 3000
+	}
+}));
+
+async function freshUps() {
+	vi.resetModules();
+	return import('./ups');
+}
+
+beforeEach(() => {
+	vi.clearAllMocks();
+	h.readCapabilities.mockResolvedValue({ commands: [], rw: [] });
+});
+
+describe('buildState', () => {
+	it('returns a null UPS snapshot before the first poll', async () => {
+		const ups = await freshUps();
+		const state = ups.buildState();
+		expect(state.ups).toBeNull();
+		expect(state.clients).toHaveLength(1);
+		expect(state.settings.autoShutdownEnabled).toBe(true);
+		expect(state.policy.message).toBe('ok');
+	});
+});
+
+describe('poll', () => {
+	it('builds a snapshot from NUT vars and parses status/numbers', async () => {
+		h.readVars.mockResolvedValue({
+			'ups.status': 'OL',
+			'battery.charge': '95',
+			'battery.runtime': '1800',
+			'input.voltage': '230.5'
+		});
+		const ups = await freshUps();
+		await ups.pollNow();
+		const snap = ups.getSnapshot()!;
+		expect(snap.reachable).toBe(true);
+		expect(snap.online).toBe(true);
+		expect(snap.onBattery).toBe(false);
+		expect(snap.charge).toBe(95);
+		expect(snap.runtime).toBe(1800);
+		expect(snap.inputVoltage).toBe(230.5);
+		expect(h.evaluate).toHaveBeenCalledWith(snap);
+	});
+
+	it('detects on-battery + low-battery status', async () => {
+		h.readVars.mockResolvedValue({ 'ups.status': 'OB LB', 'battery.charge': '40' });
+		const ups = await freshUps();
+		await ups.pollNow();
+		const snap = ups.getSnapshot()!;
+		expect(snap.onBattery).toBe(true);
+		expect(snap.lowBattery).toBe(true);
+		expect(snap.online).toBe(false);
+	});
+
+	it('marks the snapshot unreachable when the read fails', async () => {
+		h.readVars.mockRejectedValue(new Error('connection refused'));
+		const ups = await freshUps();
+		await ups.pollNow();
+		const snap = ups.getSnapshot()!;
+		expect(snap.reachable).toBe(false);
+		expect(snap.error).toMatch(/connection refused/);
+	});
+
+	it('loads capabilities after a successful poll', async () => {
+		h.readVars.mockResolvedValue({ 'ups.status': 'OL' });
+		h.readCapabilities.mockResolvedValue({ commands: ['beeper.disable'], rw: [] });
+		const ups = await freshUps();
+		await ups.pollNow();
+		expect(ups.getCapabilities()).toEqual({ commands: ['beeper.disable'], rw: [] });
+	});
+});
+
+describe('control operations', () => {
+	it('rejects a command the UPS does not advertise', async () => {
+		h.readVars.mockResolvedValue({ 'ups.status': 'OL' });
+		h.readCapabilities.mockResolvedValue({ commands: ['beeper.disable'], rw: [] });
+		const ups = await freshUps();
+		await ups.pollNow(); // load capabilities
+		await expect(ups.runControlCommand('test.battery.start')).rejects.toThrow(/not supported/);
+		expect(h.runCommand).not.toHaveBeenCalled();
+	});
+
+	it('runs a supported command', async () => {
+		h.readVars.mockResolvedValue({ 'ups.status': 'OL' });
+		h.readCapabilities.mockResolvedValue({ commands: ['beeper.disable'], rw: [] });
+		const ups = await freshUps();
+		await ups.pollNow();
+		await ups.runControlCommand('beeper.disable');
+		expect(h.runCommand).toHaveBeenCalledWith(expect.anything(), 'cyberpower', 'beeper.disable');
+	});
+
+	it('rejects setting a variable the UPS does not expose', async () => {
+		h.readVars.mockResolvedValue({ 'ups.status': 'OL' });
+		h.readCapabilities.mockResolvedValue({ commands: [], rw: [{ name: 'battery.charge.low', value: '10' }] });
+		const ups = await freshUps();
+		await ups.pollNow();
+		await expect(ups.setControlVariable('ups.delay.start', '60')).rejects.toThrow(/not settable/);
+	});
+
+	it('sets a supported variable', async () => {
+		h.readVars.mockResolvedValue({ 'ups.status': 'OL' });
+		h.readCapabilities.mockResolvedValue({ commands: [], rw: [{ name: 'battery.charge.low', value: '10' }] });
+		const ups = await freshUps();
+		await ups.pollNow();
+		await ups.setControlVariable('battery.charge.low', '15');
+		expect(h.setVariable).toHaveBeenCalledWith(expect.anything(), 'cyberpower', 'battery.charge.low', '15');
+	});
+});

@@ -1,0 +1,178 @@
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import type { Settings, UpsSnapshot, Client } from '$lib/types';
+
+// Controllable dependencies.
+const cfg = { selfShutdownCmd: '' };
+let settings: Settings;
+let clients: Client[];
+const shutdownMock = vi.fn().mockResolvedValue(undefined);
+const execMock = vi.fn((_cmd: string, cb?: (e: Error | null) => void) => cb?.(null));
+
+let now = 0;
+
+async function freshPolicy() {
+	vi.resetModules();
+	vi.doMock('./config', () => ({ config: cfg }));
+	vi.doMock('./events', () => ({ bus: { log: vi.fn() } }));
+	vi.doMock('./store', () => ({ getSettings: () => settings, getClients: () => clients }));
+	vi.doMock('./clients', () => ({ shutdown: shutdownMock }));
+	vi.doMock('node:child_process', () => ({ exec: execMock }));
+	return import('./policy');
+}
+
+function defaultSettings(over: Partial<Settings> = {}): Settings {
+	return {
+		autoShutdownEnabled: true,
+		onBatteryGraceSec: 120,
+		triggerOnLowBattery: true,
+		chargeThresholdPct: 0,
+		runtimeThresholdSec: 300,
+		shutdownSelf: false,
+		...over
+	};
+}
+
+function snap(over: Partial<UpsSnapshot> = {}): UpsSnapshot {
+	return {
+		reachable: true,
+		status: [],
+		online: false,
+		onBattery: false,
+		lowBattery: false,
+		charge: null,
+		runtime: null,
+		load: null,
+		realpowerNominal: null,
+		inputVoltage: null,
+		outputVoltage: null,
+		batteryVoltage: null,
+		beeper: null,
+		testResult: null,
+		model: null,
+		mfr: null,
+		serial: null,
+		vars: {},
+		updatedAt: 0,
+		...over
+	};
+}
+
+function mkClient(over: Partial<Client> = {}): Client {
+	return {
+		id: 'c' + Math.random().toString(36).slice(2),
+		name: 'box',
+		mac: '01:02:03:04:05:06',
+		ip: '192.168.1.50',
+		agentPort: 8765,
+		agentToken: 'tok',
+		broadcastAddr: '255.255.255.255',
+		wolPort: 9,
+		shutdownOrder: 100,
+		shutdownDelaySec: 0,
+		enabled: true,
+		os: 'linux',
+		notes: '',
+		...over
+	};
+}
+
+beforeEach(() => {
+	vi.clearAllMocks();
+	cfg.selfShutdownCmd = '';
+	settings = defaultSettings();
+	clients = [];
+	now = 1_000_000;
+	vi.spyOn(Date, 'now').mockImplementation(() => now);
+});
+
+afterEach(() => {
+	vi.restoreAllMocks();
+});
+
+describe('evaluate — line power', () => {
+	it('does nothing on an unreachable snapshot', async () => {
+		const { evaluate, getPolicyState } = await freshPolicy();
+		evaluate(snap({ reachable: false, onBattery: true }));
+		expect(getPolicyState().onBatterySince).toBeNull();
+		expect(shutdownMock).not.toHaveBeenCalled();
+	});
+
+	it('resets state when power is restored', async () => {
+		const { evaluate, getPolicyState } = await freshPolicy();
+		evaluate(snap({ onBattery: true })); // go on battery
+		expect(getPolicyState().onBatterySince).not.toBeNull();
+		evaluate(snap({ onBattery: false, online: true })); // restored
+		expect(getPolicyState().onBatterySince).toBeNull();
+		expect(getPolicyState().message).toBe('On line power');
+	});
+});
+
+describe('evaluate — on battery, auto-shutdown disabled', () => {
+	it('records the start but never triggers', async () => {
+		settings = defaultSettings({ autoShutdownEnabled: false, onBatteryGraceSec: 1 });
+		const { evaluate, getPolicyState } = await freshPolicy();
+		evaluate(snap({ onBattery: true }));
+		now += 60_000;
+		evaluate(snap({ onBattery: true }));
+		expect(getPolicyState().message).toContain('auto-shutdown disabled');
+		expect(shutdownMock).not.toHaveBeenCalled();
+	});
+});
+
+describe('evaluate — triggers', () => {
+	it('triggers after the grace period elapses', async () => {
+		settings = defaultSettings({ onBatteryGraceSec: 30, triggerOnLowBattery: false, runtimeThresholdSec: 0 });
+		clients = [mkClient()];
+		const { evaluate } = await freshPolicy();
+		evaluate(snap({ onBattery: true })); // t0
+		now += 30_000; // grace elapsed
+		evaluate(snap({ onBattery: true }));
+		await vi.waitFor(() => expect(shutdownMock).toHaveBeenCalledTimes(1));
+	});
+
+	it('triggers immediately on low battery', async () => {
+		settings = defaultSettings({ onBatteryGraceSec: 9999 });
+		clients = [mkClient()];
+		const { evaluate } = await freshPolicy();
+		evaluate(snap({ onBattery: true, lowBattery: true }));
+		await vi.waitFor(() => expect(shutdownMock).toHaveBeenCalled());
+	});
+
+	it('triggers on a charge threshold', async () => {
+		settings = defaultSettings({ onBatteryGraceSec: 9999, triggerOnLowBattery: false, chargeThresholdPct: 20 });
+		clients = [mkClient()];
+		const { evaluate } = await freshPolicy();
+		evaluate(snap({ onBattery: true, charge: 15 }));
+		await vi.waitFor(() => expect(shutdownMock).toHaveBeenCalled());
+	});
+
+	it('triggers on a runtime threshold', async () => {
+		settings = defaultSettings({ onBatteryGraceSec: 9999, triggerOnLowBattery: false, runtimeThresholdSec: 120 });
+		clients = [mkClient()];
+		const { evaluate } = await freshPolicy();
+		evaluate(snap({ onBattery: true, runtime: 90 }));
+		await vi.waitFor(() => expect(shutdownMock).toHaveBeenCalled());
+	});
+
+	it('shuts down only enabled clients, in shutdownOrder', async () => {
+		const a = mkClient({ name: 'a', shutdownOrder: 10 });
+		const b = mkClient({ name: 'b', shutdownOrder: 5 });
+		const off = mkClient({ name: 'off', shutdownOrder: 1, enabled: false });
+		clients = [a, b, off];
+		settings = defaultSettings({ onBatteryGraceSec: 9999 });
+		const { evaluate } = await freshPolicy();
+		evaluate(snap({ onBattery: true, lowBattery: true }));
+		await vi.waitFor(() => expect(shutdownMock).toHaveBeenCalledTimes(2));
+		const order = shutdownMock.mock.calls.map((c) => (c[0] as Client).name);
+		expect(order).toEqual(['b', 'a']);
+	});
+
+	it('runs the self-shutdown command when configured', async () => {
+		cfg.selfShutdownCmd = '/sbin/poweroff';
+		settings = defaultSettings({ onBatteryGraceSec: 9999, shutdownSelf: true });
+		clients = [mkClient()];
+		const { evaluate } = await freshPolicy();
+		evaluate(snap({ onBattery: true, lowBattery: true }));
+		await vi.waitFor(() => expect(execMock).toHaveBeenCalledWith('/sbin/poweroff', expect.any(Function)));
+	});
+});

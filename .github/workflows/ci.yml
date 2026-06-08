@@ -45,6 +45,8 @@ jobs:
 
       - run: pnpm check
 
+      - run: pnpm test:coverage
+
       - run: pnpm build
 
   test-agent:

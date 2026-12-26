@@ -5,6 +5,7 @@ import * as nut from './nut';
 import { getClients, getSettings, sanitizeClient } from './store';
 import { refreshReachability, statusOf } from './clients';
 import { evaluate, getPolicyState } from './policy';
+import { ensureVapidKeys, evaluateUpsAlerts, getPushPublicState, handlePolicyAlert } from './push';
 import type { SentinelState, UpsCapabilities, UpsSnapshot } from '$lib/types';
 
 function num(v: string | undefined): number | null {
@@ -71,6 +72,7 @@ export function buildState(): SentinelState {
 		clients,
 		settings: getSettings(),
 		policy: getPolicyState(),
+		push: getPushPublicState(),
 		log: bus.recentLog()
 	};
 }
@@ -129,7 +131,10 @@ async function doPoll() {
 		/* non-fatal */
 	}
 
-	if (snapshot) evaluate(snapshot);
+	if (snapshot) {
+		evaluate(snapshot);
+		evaluateUpsAlerts(snapshot);
+	}
 	publishState();
 }
 
@@ -177,6 +182,11 @@ export function start() {
 		);
 	}
 	bus.on?.('policy-changed', publishState);
+	bus.on?.('push-changed', publishState);
+	bus.on?.('policy-alert', handlePolicyAlert);
+	void ensureVapidKeys().catch((err) => {
+		bus.log('warn', `Failed to initialize VAPID keys: ${(err as Error).message}`);
+	});
 	process.once('sveltekit:shutdown', stop);
 	void poll().finally(() => scheduleNext());
 }
@@ -188,6 +198,8 @@ export function stop() {
 		timer = null;
 	}
 	bus.off?.('policy-changed', publishState);
+	bus.off?.('push-changed', publishState);
+	bus.off?.('policy-alert', handlePolicyAlert);
 }
 
 // ---- Control operations ----

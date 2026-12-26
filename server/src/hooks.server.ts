@@ -5,13 +5,17 @@ import { SESSION_COOKIE, authEnabled, isValidSession } from '$lib/server/auth';
 bootstrap();
 
 // Paths reachable without a dashboard session. Passkey endpoints self-enforce
-// registration guards; machine-to-machine endpoints self-enforce auth.
+// registration guards; machine-to-machine endpoints self-enforce auth; PWA
+// static assets must stay public so iOS Home Screen fetches never redirect.
 const PUBLIC_PREFIXES = [
 	'/login',
 	'/api/auth/passkey',
 	'/api/auth/status',
 	'/api/ups/event',
-	'/api/clients/heartbeat'
+	'/api/clients/heartbeat',
+	'/manifest.webmanifest',
+	'/sw.js',
+	'/icons'
 ];
 
 function setSecurityHeaders(res: Response): Response {

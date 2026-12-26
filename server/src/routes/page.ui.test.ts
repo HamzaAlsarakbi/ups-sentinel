@@ -103,13 +103,30 @@ function mkState(over: Partial<SentinelState> = {}): SentinelState {
 			triggerOnLowBattery: true,
 			chargeThresholdPct: 20,
 			runtimeThresholdSec: 300,
-			shutdownSelf: false
+			shutdownSelf: false,
+			push: {
+				enabled: true,
+				events: {
+					onBattery: true,
+					lowBattery: true,
+					powerRestored: true,
+					replaceBattery: true,
+					upsUnreachable: true,
+					shutdownTriggered: true
+				}
+			}
 		},
 		policy: {
 			onBatterySince: null,
 			triggered: false,
 			nextActionAt: null,
 			message: 'On line power'
+		},
+		push: {
+			configured: true,
+			vapidPublicKey: 'VAPID_PUB_KEY',
+			error: null,
+			subscriptions: []
 		},
 		log: [],
 		...over

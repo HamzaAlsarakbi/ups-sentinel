@@ -51,7 +51,13 @@ export const config = {
 	/** Optional command run on the host after clients are shut down (e.g. for golem itself). */
 	selfShutdownCmd: str('SELF_SHUTDOWN_CMD', ''),
 	/** Mark a client offline if no heartbeat within this many ms. */
-	heartbeatTimeoutMs: int('HEARTBEAT_TIMEOUT_MS', 45000, 1000)
+	heartbeatTimeoutMs: int('HEARTBEAT_TIMEOUT_MS', 45000, 1000),
+	/** Web Push VAPID keys and contact subject (RFC 8292). */
+	vapid: {
+		publicKey: str('VAPID_PUBLIC_KEY', ''),
+		privateKey: str('VAPID_PRIVATE_KEY', ''),
+		subject: str('VAPID_SUBJECT', 'mailto:ups-sentinel@example.com')
+	}
 };
 
 export type Config = typeof config;

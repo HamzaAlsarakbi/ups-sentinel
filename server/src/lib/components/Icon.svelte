@@ -417,4 +417,32 @@
 	>
 		<path d="M8 3v10M3 8h10" />
 	</svg>
+{:else if name === 'bell'}
+	<svg
+		viewBox="0 0 20 20"
+		fill="none"
+		stroke="currentColor"
+		stroke-width="1.6"
+		stroke-linecap="round"
+		stroke-linejoin="round"
+		aria-hidden="true"
+	>
+		<path
+			d="M10 3a4.8 4.8 0 0 0-4.8 4.8v2.6c0 .9-.4 1.8-1 2.4l-.7.7h13l-.7-.7c-.6-.6-1-1.5-1-2.4V7.8A4.8 4.8 0 0 0 10 3Z"
+		/>
+		<path d="M8.2 15.8a2 2 0 0 0 3.6 0" />
+	</svg>
+{:else if name === 'info'}
+	<svg
+		viewBox="0 0 20 20"
+		fill="none"
+		stroke="currentColor"
+		stroke-width="1.6"
+		stroke-linecap="round"
+		stroke-linejoin="round"
+		aria-hidden="true"
+	>
+		<circle cx="10" cy="10" r="7.2" />
+		<path d="M10 9.2v4.3M10 6.5h.01" />
+	</svg>
 {/if}

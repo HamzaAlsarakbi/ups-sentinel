@@ -8,13 +8,14 @@ let clients: Client[];
 const shutdownMock = vi.fn().mockResolvedValue(undefined);
 const execMock = vi.fn((_cmd: string, cb?: (e: Error | null) => void) => cb?.(null));
 const logMock = vi.fn();
+const emitMock = vi.fn();
 
 let now = 0;
 
 async function freshPolicy() {
 	vi.resetModules();
 	vi.doMock('./config', () => ({ config: cfg }));
-	vi.doMock('./events', () => ({ bus: { log: logMock } }));
+	vi.doMock('./events', () => ({ bus: { log: logMock, emit: emitMock } }));
 	vi.doMock('./store', () => ({ getSettings: () => settings, getClients: () => clients }));
 	vi.doMock('./clients', () => ({ shutdown: shutdownMock }));
 	vi.doMock('node:child_process', () => ({ exec: execMock }));
@@ -29,6 +30,17 @@ function defaultSettings(over: Partial<Settings> = {}): Settings {
 		chargeThresholdPct: 0,
 		runtimeThresholdSec: 300,
 		shutdownSelf: false,
+		push: {
+			enabled: true,
+			events: {
+				onBattery: true,
+				lowBattery: true,
+				powerRestored: true,
+				replaceBattery: true,
+				upsUnreachable: true,
+				shutdownTriggered: true
+			}
+		},
 		...over
 	};
 }
@@ -332,5 +344,13 @@ describe('evaluate — triggers', () => {
 		);
 		expect(shutdownMock).toHaveBeenCalledTimes(1);
 		expect(getPolicyState().message).toBe('On line power');
+		expect(emitMock).toHaveBeenCalledWith('policy-alert', {
+			type: 'shutdown-triggered',
+			reason: 'UPS reports LOW BATTERY',
+			clientCount: 2
+		});
+		expect(emitMock).toHaveBeenCalledWith('policy-alert', {
+			type: 'shutdown-aborted'
+		});
 	});
 });

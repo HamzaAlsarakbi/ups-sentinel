@@ -1,11 +1,6 @@
 import { json, error } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
-import {
-	deleteClient,
-	updateClient,
-	sanitizeClient,
-	ValidationError
-} from '$lib/server/store';
+import { deleteClient, updateClient, sanitizeClient, ValidationError } from '$lib/server/store';
 import { removeClientStatus } from '$lib/server/clients';
 import { publishState } from '$lib/server/ups';
 import { readJsonObject } from '$lib/server/http';

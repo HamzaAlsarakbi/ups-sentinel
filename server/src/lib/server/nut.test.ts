@@ -208,7 +208,8 @@ describe('protocol safety and error handling', () => {
 
 	it('skips v.type when GET TYPE returns fewer than 4 tokens', async () => {
 		responder = (line) => {
-			if (line === 'LIST CMD cyberpower') return ['BEGIN LIST CMD cyberpower', 'END LIST CMD cyberpower'];
+			if (line === 'LIST CMD cyberpower')
+				return ['BEGIN LIST CMD cyberpower', 'END LIST CMD cyberpower'];
 			if (line === 'LIST RW cyberpower')
 				return [
 					'BEGIN LIST RW cyberpower',
@@ -243,7 +244,8 @@ describe('protocol safety and error handling', () => {
 		vi.useFakeTimers();
 		try {
 			responder = (line) => {
-				if (line === 'LIST CMD cyberpower') return ['BEGIN LIST CMD cyberpower', 'END LIST CMD cyberpower'];
+				if (line === 'LIST CMD cyberpower')
+					return ['BEGIN LIST CMD cyberpower', 'END LIST CMD cyberpower'];
 				if (line === 'LIST RW cyberpower')
 					return [
 						'BEGIN LIST RW cyberpower',

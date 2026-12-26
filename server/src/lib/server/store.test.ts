@@ -136,8 +136,12 @@ describe('validation and sanitization', () => {
 	it('throws ValidationError on invalid settings and strips unknown keys', async () => {
 		const { updateSettings, ValidationError } = await freshStore();
 		await expect(updateSettings({ onBatteryGraceSec: -1 })).rejects.toBeInstanceOf(ValidationError);
-		await expect(updateSettings({ runtimeThresholdSec: -5 })).rejects.toBeInstanceOf(ValidationError);
-		await expect(updateSettings({ chargeThresholdPct: 101 })).rejects.toBeInstanceOf(ValidationError);
+		await expect(updateSettings({ runtimeThresholdSec: -5 })).rejects.toBeInstanceOf(
+			ValidationError
+		);
+		await expect(updateSettings({ chargeThresholdPct: 101 })).rejects.toBeInstanceOf(
+			ValidationError
+		);
 		await expect(
 			updateSettings({ autoShutdownEnabled: 'yes' as unknown as boolean })
 		).rejects.toBeInstanceOf(ValidationError);
@@ -170,15 +174,15 @@ describe('validation and sanitization', () => {
 		await expect(addClient({ name: 'BadMac', mac: 'not-a-mac' })).rejects.toBeInstanceOf(
 			ValidationError
 		);
-		await expect(addClient({ name: 'BadIp1', mac: '', ip: '10.0.0.1/path' })).rejects.toBeInstanceOf(
-			ValidationError
-		);
-		await expect(addClient({ name: 'BadIp2', mac: '', ip: 'user@10.0.0.1' })).rejects.toBeInstanceOf(
-			ValidationError
-		);
-		await expect(addClient({ name: 'BadIp3', mac: '', ip: '10.0.0.1 extra' })).rejects.toBeInstanceOf(
-			ValidationError
-		);
+		await expect(
+			addClient({ name: 'BadIp1', mac: '', ip: '10.0.0.1/path' })
+		).rejects.toBeInstanceOf(ValidationError);
+		await expect(
+			addClient({ name: 'BadIp2', mac: '', ip: 'user@10.0.0.1' })
+		).rejects.toBeInstanceOf(ValidationError);
+		await expect(
+			addClient({ name: 'BadIp3', mac: '', ip: '10.0.0.1 extra' })
+		).rejects.toBeInstanceOf(ValidationError);
 		await expect(
 			addClient({ name: 'BadPort', mac: '', ip: '10.0.0.1', agentPort: 70000 })
 		).rejects.toBeInstanceOf(ValidationError);
@@ -186,7 +190,12 @@ describe('validation and sanitization', () => {
 			addClient({ name: 'BadDelay', mac: '', ip: '10.0.0.1', shutdownDelaySec: -1 })
 		).rejects.toBeInstanceOf(ValidationError);
 
-		const pi = await addClient({ name: 'pi-hole', mac: '', ip: '192.168.1.40', agentToken: 'secret' });
+		const pi = await addClient({
+			name: 'pi-hole',
+			mac: '',
+			ip: '192.168.1.40',
+			agentToken: 'secret'
+		});
 		expect(pi.mac).toBe('');
 		expect(pi.ip).toBe('192.168.1.40');
 

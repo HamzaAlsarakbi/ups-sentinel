@@ -40,7 +40,9 @@ describe('GET /api/stream', () => {
 
 		const reader = res.body!.getReader();
 		const first = await reader.read();
-		expect(decoder.decode(first.value)).toContain('event: state\ndata: {"ups":null,"clients":[]}\n\n');
+		expect(decoder.decode(first.value)).toContain(
+			'event: state\ndata: {"ups":null,"clients":[]}\n\n'
+		);
 
 		for (const fn of listeners) fn({ ups: { reachable: true }, clients: [] });
 		const second = await reader.read();

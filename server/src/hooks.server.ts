@@ -9,7 +9,12 @@ bootstrap();
 const PUBLIC_PREFIXES = ['/login', '/api/auth/login', '/api/ups/event', '/api/clients/heartbeat'];
 
 function setSecurityHeaders(res: Response): Response {
-	if (res && typeof res === 'object' && 'headers' in res && typeof res.headers?.set === 'function') {
+	if (
+		res &&
+		typeof res === 'object' &&
+		'headers' in res &&
+		typeof res.headers?.set === 'function'
+	) {
 		res.headers.set('X-Content-Type-Options', 'nosniff');
 		res.headers.set('X-Frame-Options', 'DENY');
 		res.headers.set('Referrer-Policy', 'same-origin');

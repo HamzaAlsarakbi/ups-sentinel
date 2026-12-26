@@ -10,6 +10,7 @@
 SENTINEL_URL="${SENTINEL_URL:-http://127.0.0.1:3000}"
 SENTINEL_API_TOKEN="${SENTINEL_API_TOKEN:-}"
 
+# shellcheck source=/dev/null
 [ -f /etc/nut/sentinel-notify.env ] && . /etc/nut/sentinel-notify.env
 
 json_escape() {

@@ -43,7 +43,7 @@ export function removeClientStatus(id: string): void {
 }
 
 function buildAgentUrl(ip: string, port: number, pathname: string): string {
-	if (!ip || /[\s/@?#\\[\]\x00-\x1f\x7f]/.test(ip)) {
+	if (!ip || /[\s/@?#\\[\]\p{Cc}]/u.test(ip)) {
 		throw new Error(`Invalid agent host: ${ip}`);
 	}
 	if (!Number.isInteger(port) || port < 1 || port > 65535) {

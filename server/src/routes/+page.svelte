@@ -208,7 +208,10 @@
 			pingMsg = {
 				...pingMsg,
 				[c.id]: r.ok
-					? { ok: true, text: `reachable · ${r.latencyMs}ms${r.version ? ` · agent ${r.version}` : ''}` }
+					? {
+							ok: true,
+							text: `reachable · ${r.latencyMs}ms${r.version ? ` · agent ${r.version}` : ''}`
+						}
 					: { ok: false, text: `unreachable · ${r.error ?? 'no response'}` }
 			};
 			// Pull fresh state so the health badge reflects the new reachability.
@@ -284,16 +287,39 @@
 		<!-- UPS status -->
 		<div class="card">
 			<h2>UPS Status</h2>
-			<div class="big-status">{ups?.charge ?? '—'}<span class="muted" style="font-size:1rem">%</span></div>
-			<div class="metric-row"><span class="label">Runtime left</span><span>{fmtRuntime(ups?.runtime ?? null)}</span></div>
-			<div class="metric-row"><span class="label">Load</span><span>{ups?.load ?? '—'}% {#if ups?.load != null && ups?.realpowerNominal}<span class="muted">(~{Math.round(ups.load / 100 * ups.realpowerNominal)}W of {ups.realpowerNominal}W)</span>{/if}</span></div>
-			<div class="metric-row"><span class="label">Input</span><span>{ups?.inputVoltage ?? '—'} V</span></div>
-			<div class="metric-row"><span class="label">Output</span><span>{ups?.outputVoltage ?? '—'} V</span></div>
-			<div class="metric-row"><span class="label">Battery</span><span>{ups?.batteryVoltage ?? '—'} V</span></div>
-			<div class="metric-row"><span class="label">Beeper</span><span>{ups?.beeper ?? '—'}</span></div>
-			<div class="metric-row"><span class="label">Self-test</span><span>{ups?.testResult ?? '—'}</span></div>
+			<div class="big-status">
+				{ups?.charge ?? '—'}<span class="muted" style="font-size:1rem">%</span>
+			</div>
+			<div class="metric-row">
+				<span class="label">Runtime left</span><span>{fmtRuntime(ups?.runtime ?? null)}</span>
+			</div>
+			<div class="metric-row">
+				<span class="label">Load</span><span>
+					{ups?.load ?? '—'}% {#if ups?.load != null && ups?.realpowerNominal}<span class="muted">
+							(~{Math.round((ups.load / 100) * ups.realpowerNominal)}W of {ups.realpowerNominal}W)
+						</span>{/if}
+				</span>
+			</div>
+			<div class="metric-row">
+				<span class="label">Input</span><span>{ups?.inputVoltage ?? '—'} V</span>
+			</div>
+			<div class="metric-row">
+				<span class="label">Output</span><span>{ups?.outputVoltage ?? '—'} V</span>
+			</div>
+			<div class="metric-row">
+				<span class="label">Battery</span><span>{ups?.batteryVoltage ?? '—'} V</span>
+			</div>
+			<div class="metric-row">
+				<span class="label">Beeper</span><span>{ups?.beeper ?? '—'}</span>
+			</div>
+			<div class="metric-row">
+				<span class="label">Self-test</span><span>{ups?.testResult ?? '—'}</span>
+			</div>
 			<div class="metric-row"><span class="label">Model</span><span>{ups?.model ?? '—'}</span></div>
-			<p class="hint">Updated {fmtTime(ups?.updatedAt ?? null)}{#if ups?.error} · {ups.error}{/if}</p>
+			<p class="hint">
+				Updated {fmtTime(ups?.updatedAt ?? null)}{#if ups?.error}
+					· {ups.error}{/if}
+			</p>
 		</div>
 
 		<!-- UPS controls -->
@@ -304,23 +330,76 @@
 			{:else}
 				<p class="hint" style="margin-top:0">Beeper</p>
 				<div class="btn-group">
-					<button class="sm" disabled={!hasCmd('beeper.mute') || busy['cmd:beeper.mute']} onclick={() => runCmd('beeper.mute')}>Mute</button>
-					<button class="sm" disabled={!hasCmd('beeper.disable') || busy['cmd:beeper.disable']} onclick={() => runCmd('beeper.disable')}>Disable</button>
-					<button class="sm" disabled={!hasCmd('beeper.enable') || busy['cmd:beeper.enable']} onclick={() => runCmd('beeper.enable')}>Enable</button>
+					<button
+						class="sm"
+						disabled={!hasCmd('beeper.mute') || busy['cmd:beeper.mute']}
+						onclick={() => runCmd('beeper.mute')}
+					>
+						Mute
+					</button>
+					<button
+						class="sm"
+						disabled={!hasCmd('beeper.disable') || busy['cmd:beeper.disable']}
+						onclick={() => runCmd('beeper.disable')}
+					>
+						Disable
+					</button>
+					<button
+						class="sm"
+						disabled={!hasCmd('beeper.enable') || busy['cmd:beeper.enable']}
+						onclick={() => runCmd('beeper.enable')}
+					>
+						Enable
+					</button>
 				</div>
 
 				<p class="hint">Battery self-test</p>
 				<div class="btn-group">
-					<button class="sm" disabled={!hasCmd('test.battery.start.quick') || busy['cmd:test.battery.start.quick']} onclick={() => runCmd('test.battery.start.quick')}>Quick test</button>
-					<button class="sm" disabled={!hasCmd('test.battery.start.deep') || busy['cmd:test.battery.start.deep']} onclick={() => runCmd('test.battery.start.deep', 'Run a DEEP battery test? This drains the battery.')}>Deep test</button>
-					<button class="sm" disabled={!hasCmd('test.battery.stop') || busy['cmd:test.battery.stop']} onclick={() => runCmd('test.battery.stop')}>Stop test</button>
+					<button
+						class="sm"
+						disabled={!hasCmd('test.battery.start.quick') || busy['cmd:test.battery.start.quick']}
+						onclick={() => runCmd('test.battery.start.quick')}
+					>
+						Quick test
+					</button>
+					<button
+						class="sm"
+						disabled={!hasCmd('test.battery.start.deep') || busy['cmd:test.battery.start.deep']}
+						onclick={() =>
+							runCmd(
+								'test.battery.start.deep',
+								'Run a DEEP battery test? This drains the battery.'
+							)}
+					>
+						Deep test
+					</button>
+					<button
+						class="sm"
+						disabled={!hasCmd('test.battery.stop') || busy['cmd:test.battery.stop']}
+						onclick={() => runCmd('test.battery.stop')}
+					>
+						Stop test
+					</button>
 				</div>
 
 				{#if hasCmd('load.off') || hasCmd('load.on')}
 					<p class="hint">Load (⚠ affects everything plugged into the UPS)</p>
 					<div class="btn-group">
-						<button class="sm danger" disabled={!hasCmd('load.off') || busy['cmd:load.off']} onclick={() => runCmd('load.off', '⚠ This cuts power to EVERYTHING on the UPS. Continue?')}>Load OFF</button>
-						<button class="sm" disabled={!hasCmd('load.on') || busy['cmd:load.on']} onclick={() => runCmd('load.on')}>Load ON</button>
+						<button
+							class="sm danger"
+							disabled={!hasCmd('load.off') || busy['cmd:load.off']}
+							onclick={() =>
+								runCmd('load.off', '⚠ This cuts power to EVERYTHING on the UPS. Continue?')}
+						>
+							Load OFF
+						</button>
+						<button
+							class="sm"
+							disabled={!hasCmd('load.on') || busy['cmd:load.on']}
+							onclick={() => runCmd('load.on')}
+						>
+							Load ON
+						</button>
 					</div>
 				{/if}
 
@@ -329,13 +408,18 @@
 					{#each caps.rw as v (v.name)}
 						{#if !v.name.startsWith('driver.')}
 							<label class="field">
-								<span>{v.name}{#if v.description} — {v.description}{/if}</span>
+								<span>
+									{v.name}{#if v.description}
+										— {v.description}{/if}
+								</span>
 								<div class="row">
 									<input
 										value={rwEdits[v.name] ?? ups?.vars[v.name] ?? v.value}
 										oninput={(e) => (rwEdits[v.name] = (e.target as HTMLInputElement).value)}
 									/>
-									<button class="sm" disabled={busy['rw:' + v.name]} onclick={() => saveRw(v.name)}>Set</button>
+									<button class="sm" disabled={busy['rw:' + v.name]} onclick={() => saveRw(v.name)}>
+										Set
+									</button>
 								</div>
 							</label>
 						{/if}
@@ -349,27 +433,64 @@
 			<h2>Auto-Shutdown Policy</h2>
 			{#if appState}
 				<div class="toggle">
-					<input type="checkbox" id="auto" checked={appState.settings.autoShutdownEnabled} onchange={(e) => patchSettings({ autoShutdownEnabled: (e.target as HTMLInputElement).checked })} />
+					<input
+						type="checkbox"
+						id="auto"
+						checked={appState.settings.autoShutdownEnabled}
+						onchange={(e) =>
+							patchSettings({ autoShutdownEnabled: (e.target as HTMLInputElement).checked })}
+					/>
 					<label for="auto">Automatically shut down clients on battery</label>
 				</div>
 				<label class="field">
 					<span>Grace period on battery (seconds)</span>
-					<input type="number" min="0" value={appState.settings.onBatteryGraceSec} onchange={(e) => patchSettings({ onBatteryGraceSec: +(e.target as HTMLInputElement).value })} />
+					<input
+						type="number"
+						min="0"
+						value={appState.settings.onBatteryGraceSec}
+						onchange={(e) =>
+							patchSettings({ onBatteryGraceSec: +(e.target as HTMLInputElement).value })}
+					/>
 				</label>
 				<div class="toggle">
-					<input type="checkbox" id="lb" checked={appState.settings.triggerOnLowBattery} onchange={(e) => patchSettings({ triggerOnLowBattery: (e.target as HTMLInputElement).checked })} />
+					<input
+						type="checkbox"
+						id="lb"
+						checked={appState.settings.triggerOnLowBattery}
+						onchange={(e) =>
+							patchSettings({ triggerOnLowBattery: (e.target as HTMLInputElement).checked })}
+					/>
 					<label for="lb">Trigger immediately on LOW BATTERY</label>
 				</div>
 				<label class="field">
 					<span>Charge threshold % (0 = off)</span>
-					<input type="number" min="0" max="100" value={appState.settings.chargeThresholdPct} onchange={(e) => patchSettings({ chargeThresholdPct: +(e.target as HTMLInputElement).value })} />
+					<input
+						type="number"
+						min="0"
+						max="100"
+						value={appState.settings.chargeThresholdPct}
+						onchange={(e) =>
+							patchSettings({ chargeThresholdPct: +(e.target as HTMLInputElement).value })}
+					/>
 				</label>
 				<label class="field">
 					<span>Runtime threshold seconds (0 = off)</span>
-					<input type="number" min="0" value={appState.settings.runtimeThresholdSec} onchange={(e) => patchSettings({ runtimeThresholdSec: +(e.target as HTMLInputElement).value })} />
+					<input
+						type="number"
+						min="0"
+						value={appState.settings.runtimeThresholdSec}
+						onchange={(e) =>
+							patchSettings({ runtimeThresholdSec: +(e.target as HTMLInputElement).value })}
+					/>
 				</label>
 				<div class="toggle">
-					<input type="checkbox" id="self" checked={appState.settings.shutdownSelf} onchange={(e) => patchSettings({ shutdownSelf: (e.target as HTMLInputElement).checked })} />
+					<input
+						type="checkbox"
+						id="self"
+						checked={appState.settings.shutdownSelf}
+						onchange={(e) =>
+							patchSettings({ shutdownSelf: (e.target as HTMLInputElement).checked })}
+					/>
 					<label for="self">Also shut down this host (needs SELF_SHUTDOWN_CMD)</label>
 				</div>
 				<p class="hint">{appState.policy.message}</p>
@@ -398,28 +519,48 @@
 							{#if c.notes}<div class="muted" style="font-size:0.78rem">{c.notes}</div>{/if}
 						</td>
 						<td>
-							<span class="badge {clientBadge(c.status.health)}"><span class="dot"></span>{c.status.health}</span>
+							<span class="badge {clientBadge(c.status.health)}">
+								<span class="dot"></span>{c.status.health}
+							</span>
 							{#if pingMsg[c.id]}
 								<div class="ping-result {pingMsg[c.id].ok ? 'ok' : 'bad'}">
-									{pingMsg[c.id].ok ? '✓' : '✕'} {pingMsg[c.id].text}
+									{pingMsg[c.id].ok ? '✓' : '✕'}
+									{pingMsg[c.id].text}
 								</div>
 							{/if}
 						</td>
 						<td class="muted" style="font-size:0.82rem">{c.ip || '—'}<br />{c.mac || '—'}</td>
 						<td>{c.shutdownOrder} <span class="muted">/{c.shutdownDelaySec}s</span></td>
-						<td class="muted" style="font-size:0.82rem">{fmtTime(c.status.lastHeartbeat)}{#if c.status.agentVersion}<br />agent {c.status.agentVersion}{/if}</td>
+						<td class="muted" style="font-size:0.82rem">
+							{fmtTime(c.status.lastHeartbeat)}{#if c.status.agentVersion}<br />agent {c.status
+									.agentVersion}{/if}
+						</td>
 						<td>
 							<div class="btn-group">
-								<button class="sm" disabled={busy['ping:' + c.id]} onclick={() => pingClient(c)}>{busy['ping:' + c.id] ? 'Pinging…' : 'Ping'}</button>
-								<button class="sm" disabled={busy['wake:' + c.id]} onclick={() => wake(c)}>Wake</button>
-								<button class="sm danger" disabled={busy['off:' + c.id]} onclick={() => shutdownClient(c)}>Shutdown</button>
+								<button class="sm" disabled={busy['ping:' + c.id]} onclick={() => pingClient(c)}>
+									{busy['ping:' + c.id] ? 'Pinging…' : 'Ping'}
+								</button>
+								<button class="sm" disabled={busy['wake:' + c.id]} onclick={() => wake(c)}>
+									Wake
+								</button>
+								<button
+									class="sm danger"
+									disabled={busy['off:' + c.id]}
+									onclick={() => shutdownClient(c)}
+								>
+									Shutdown
+								</button>
 								<button class="sm" onclick={() => editClient(c)}>Edit</button>
 								<button class="sm" onclick={() => removeClient(c)}>✕</button>
 							</div>
 						</td>
 					</tr>
 				{:else}
-					<tr><td colspan="6" class="muted" style="padding:1rem">No machines yet. Add one to manage its power.</td></tr>
+					<tr>
+						<td colspan="6" class="muted" style="padding:1rem">
+							No machines yet. Add one to manage its power.
+						</td>
+					</tr>
 				{/each}
 			</tbody>
 		</table>
@@ -429,7 +570,7 @@
 	<div class="section-title"><h2>Activity Log</h2></div>
 	<div class="card">
 		<div class="log">
-			{#each (appState?.log ?? []).slice().reverse() as l}
+			{#each (appState?.log ?? []).slice().reverse() as l, i (`${l.ts}-${i}`)}
 				<div class="line {l.level}">{new Date(l.ts).toLocaleTimeString()} · {l.msg}</div>
 			{:else}
 				<div class="muted">No activity yet.</div>
@@ -444,7 +585,9 @@
 		<h2 style="margin-top:0">{editing.id ? 'Edit' : 'Add'} machine</h2>
 		{#if editing.id}
 			<label class="field">
-				<span>Agent ID <span class="hint">— set this as <code>AGENT_ID</code> on the host</span></span>
+				<span>
+					Agent ID <span class="hint">— set this as <code>AGENT_ID</code> on the host</span>
+				</span>
 				<div class="agent-id">
 					<input
 						class="id-input"
@@ -462,23 +605,50 @@
 				</div>
 			</label>
 		{/if}
-		<label class="field"><span>Name</span><input bind:value={editing.name} placeholder="workstation-1" /></label>
+		<label class="field">
+			<span>Name</span><input bind:value={editing.name} placeholder="workstation-1" />
+		</label>
 		<div class="row">
-			<label class="field" style="flex:1"><span>MAC address (for Wake-on-LAN)</span><input bind:value={editing.mac} placeholder="aa:bb:cc:dd:ee:ff" /></label>
-			<label class="field" style="flex:1"><span>IP address</span><input bind:value={editing.ip} placeholder="192.168.1.50" /></label>
+			<label class="field" style="flex:1">
+				<span>MAC address (for Wake-on-LAN)</span><input
+					bind:value={editing.mac}
+					placeholder="aa:bb:cc:dd:ee:ff"
+				/>
+			</label>
+			<label class="field" style="flex:1">
+				<span>IP address</span><input bind:value={editing.ip} placeholder="192.168.1.50" />
+			</label>
 		</div>
 		<div class="row">
-			<label class="field" style="flex:1"><span>Agent port</span><input type="number" bind:value={editing.agentPort} /></label>
-			<label class="field" style="flex:2"><span>Agent token</span><input type="password" bind:value={editing.agentToken} placeholder={editing.id && editing.hasAgentToken ? 'Leave blank to keep existing token' : 'shared secret with the agent'} /></label>
+			<label class="field" style="flex:1">
+				<span>Agent port</span><input type="number" bind:value={editing.agentPort} />
+			</label>
+			<label class="field" style="flex:2">
+				<span>Agent token</span><input
+					type="password"
+					bind:value={editing.agentToken}
+					placeholder={editing.id && editing.hasAgentToken
+						? 'Leave blank to keep existing token'
+						: 'shared secret with the agent'}
+				/>
+			</label>
 		</div>
 		<div class="row">
-			<label class="field" style="flex:1"><span>Shutdown order</span><input type="number" bind:value={editing.shutdownOrder} /></label>
-			<label class="field" style="flex:1"><span>Delay after (s)</span><input type="number" bind:value={editing.shutdownDelaySec} /></label>
+			<label class="field" style="flex:1">
+				<span>Shutdown order</span><input type="number" bind:value={editing.shutdownOrder} />
+			</label>
+			<label class="field" style="flex:1">
+				<span>Delay after (s)</span><input type="number" bind:value={editing.shutdownDelaySec} />
+			</label>
 			<label class="field" style="flex:1"><span>OS</span><input bind:value={editing.os} /></label>
 		</div>
 		<div class="row">
-			<label class="field" style="flex:1"><span>WoL broadcast</span><input bind:value={editing.broadcastAddr} /></label>
-			<label class="field" style="flex:1"><span>WoL port</span><input type="number" bind:value={editing.wolPort} /></label>
+			<label class="field" style="flex:1">
+				<span>WoL broadcast</span><input bind:value={editing.broadcastAddr} />
+			</label>
+			<label class="field" style="flex:1">
+				<span>WoL port</span><input type="number" bind:value={editing.wolPort} />
+			</label>
 		</div>
 		<label class="field"><span>Notes</span><input bind:value={editing.notes} /></label>
 		<div class="toggle">
@@ -486,7 +656,14 @@
 			<label for="enabled">Include in automatic on-battery shutdown</label>
 		</div>
 		<div class="row" style="margin-top:0.5rem">
-			<button onclick={() => { dialog?.close(); editing = null; }}>Cancel</button>
+			<button
+				onclick={() => {
+					dialog?.close();
+					editing = null;
+				}}
+			>
+				Cancel
+			</button>
 			<button class="primary right" disabled={busy['saveClient']} onclick={saveClient}>Save</button>
 		</div>
 	{/if}

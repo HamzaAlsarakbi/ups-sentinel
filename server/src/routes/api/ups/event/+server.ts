@@ -9,7 +9,7 @@ function sanitizeLogText(value: unknown, maxLen: number): string {
 	if (typeof value !== 'string') return '';
 	return value
 		.replace(/[\r\n\t]+/g, ' ')
-		.replace(/[\x00-\x1f\x7f]/g, '')
+		.replace(/\p{Cc}/gu, '')
 		.trim()
 		.slice(0, maxLen);
 }
@@ -27,7 +27,10 @@ export const POST: RequestHandler = async ({ request }) => {
 	const body = await tryReadJsonObject(request);
 	const type = sanitizeLogText(body.type, 64) || 'UNKNOWN';
 	const message = sanitizeLogText(body.message, 200);
-	bus.log('info', message ? `NUT event received: ${type} (${message})` : `NUT event received: ${type}`);
+	bus.log(
+		'info',
+		message ? `NUT event received: ${type} (${message})` : `NUT event received: ${type}`
+	);
 	await pollNow();
 	return json({ ok: true });
 };

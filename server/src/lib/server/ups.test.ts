@@ -40,7 +40,12 @@ vi.mock('./clients', () => ({
 }));
 vi.mock('./policy', () => ({
 	evaluate: h.evaluate,
-	getPolicyState: () => ({ onBatterySince: null, triggered: false, nextActionAt: null, message: 'ok' })
+	getPolicyState: () => ({
+		onBatterySince: null,
+		triggered: false,
+		nextActionAt: null,
+		message: 'ok'
+	})
 }));
 vi.mock('./events', () => ({
 	bus: busMock
@@ -147,7 +152,10 @@ describe('control operations', () => {
 
 	it('rejects setting a variable the UPS does not expose', async () => {
 		h.readVars.mockResolvedValue({ 'ups.status': 'OL' });
-		h.readCapabilities.mockResolvedValue({ commands: [], rw: [{ name: 'battery.charge.low', value: '10' }] });
+		h.readCapabilities.mockResolvedValue({
+			commands: [],
+			rw: [{ name: 'battery.charge.low', value: '10' }]
+		});
 		const ups = await freshUps();
 		await ups.pollNow();
 		await expect(ups.setControlVariable('ups.delay.start', '60')).rejects.toThrow(/not settable/);
@@ -155,18 +163,28 @@ describe('control operations', () => {
 
 	it('sets a supported variable', async () => {
 		h.readVars.mockResolvedValue({ 'ups.status': 'OL' });
-		h.readCapabilities.mockResolvedValue({ commands: [], rw: [{ name: 'battery.charge.low', value: '10' }] });
+		h.readCapabilities.mockResolvedValue({
+			commands: [],
+			rw: [{ name: 'battery.charge.low', value: '10' }]
+		});
 		const ups = await freshUps();
 		await ups.pollNow();
 		await ups.setControlVariable('battery.charge.low', '15');
-		expect(h.setVariable).toHaveBeenCalledWith(expect.anything(), 'cyberpower', 'battery.charge.low', '15');
+		expect(h.setVariable).toHaveBeenCalledWith(
+			expect.anything(),
+			'cyberpower',
+			'battery.charge.low',
+			'15'
+		);
 	});
 
 	it('fails control operations when capabilities cannot be loaded', async () => {
 		h.readCapabilities.mockRejectedValue(new Error('upsd down'));
 		const ups = await freshUps();
 		await expect(ups.runControlCommand('beeper.mute')).rejects.toThrow(/capabilities/i);
-		await expect(ups.setControlVariable('battery.charge.low', '15')).rejects.toThrow(/capabilities/i);
+		await expect(ups.setControlVariable('battery.charge.low', '15')).rejects.toThrow(
+			/capabilities/i
+		);
 		expect(h.runCommand).not.toHaveBeenCalled();
 		expect(h.setVariable).not.toHaveBeenCalled();
 	});
@@ -176,9 +194,7 @@ describe('polling concurrency, capability logging, and lifecycle', () => {
 	it('coalesces overlapping pollNow() calls and runs one follow-up poll', async () => {
 		let resolveFirst!: (v: Record<string, string>) => void;
 		h.readVars
-			.mockImplementationOnce(
-				() => new Promise<Record<string, string>>((r) => (resolveFirst = r))
-			)
+			.mockImplementationOnce(() => new Promise<Record<string, string>>((r) => (resolveFirst = r)))
 			.mockResolvedValue({ 'ups.status': 'OL' });
 
 		const ups = await freshUps();

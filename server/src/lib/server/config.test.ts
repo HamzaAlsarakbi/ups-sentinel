@@ -6,9 +6,15 @@ const ORIGINAL_ENV = { ...process.env };
 async function loadConfig(env: Record<string, string | undefined>) {
 	vi.resetModules();
 	for (const k of Object.keys(process.env)) {
-		if (k.startsWith('NUT_') || k.startsWith('SENTINEL_') || k.startsWith('POLL_') ||
-			k === 'DATA_DIR' || k === 'SELF_SHUTDOWN_CMD' || k === 'HEARTBEAT_TIMEOUT_MS' ||
-			k === 'COOKIE_SECURE') {
+		if (
+			k.startsWith('NUT_') ||
+			k.startsWith('SENTINEL_') ||
+			k.startsWith('POLL_') ||
+			k === 'DATA_DIR' ||
+			k === 'SELF_SHUTDOWN_CMD' ||
+			k === 'HEARTBEAT_TIMEOUT_MS' ||
+			k === 'COOKIE_SECURE'
+		) {
 			delete process.env[k];
 		}
 	}

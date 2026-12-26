@@ -1,6 +1,7 @@
 # --- build stage ---
-# Build on the host architecture so multi-arch builds (e.g. linux/arm64) avoid
-# slow QEMU emulation during Vite/Rolldown bundling; the built output is pure JS.
+# server/package.json has no runtime dependencies and @sveltejs/adapter-node
+# emits pure JS, so running the build stage natively on $BUILDPLATFORM builds
+# linux/amd64 and linux/arm64 without emulating Vite 8 under QEMU.
 FROM --platform=$BUILDPLATFORM node:24-alpine AS build
 WORKDIR /app
 # Don't block on corepack's "about to download" prompt in non-interactive builds,

@@ -13,6 +13,8 @@ SvelteKit and TypeScript server for [UPS Sentinel](../README.md). It polls NUT o
 pnpm install --frozen-lockfile
 pnpm dev            # start Vite dev server
 pnpm check          # svelte-kit sync + svelte-check type check
+pnpm lint           # run ESLint
+pnpm format:check   # check Prettier formatting
 pnpm test           # run Vitest suite
 pnpm test:coverage  # run Vitest suite with v8 coverage (80% threshold)
 pnpm build          # build production bundle with @sveltejs/adapter-node
@@ -21,40 +23,40 @@ pnpm start          # run node build
 
 ## Layout
 
-| Path | Role |
-|------|------|
-| `src/hooks.server.ts` | Session auth guard, redirects, and HTTP security headers |
-| `src/lib/types.ts` | Shared types (`UpsSnapshot`, `Client`, `PublicClient`, `Settings`, `SentinelState`) |
-| `src/lib/server/config.ts` | Environment variable parsing and bounds validation |
-| `src/lib/server/auth.ts` | Constant-time comparisons, 30-day session store (1000 cap), login rate limiter, NUT hook bearer check |
-| `src/lib/server/http.ts` | Strict and best-effort JSON object request body readers |
-| `src/lib/server/nut.ts` | Built-in NUT TCP client (`LIST VAR/CMD/RW/UPS`, `GET DESC/TYPE`, `INSTCMD`, `SET VAR`) |
-| `src/lib/server/store.ts` | Validated client/settings store with atomic `0o600` persistence to `DATA_DIR/sentinel.json` |
-| `src/lib/server/clients.ts` | Heartbeat tracking, TCP reachability fallback, Wake-on-LAN, HTTP Ping and shutdown |
-| `src/lib/server/wol.ts` | MAC validation and UDP magic packet sender |
-| `src/lib/server/policy.ts` | On-battery grace timer, threshold triggers, ordered shutdown sequence with power-restore abort |
-| `src/lib/server/ups.ts` | Single-flight NUT poller, capability cache, redacted state publisher, control entrypoints |
-| `src/lib/server/events.ts` | In-process event bus and ring-buffered activity log |
-| `src/lib/server/bootstrap.ts` | One-time poller startup guard |
-| `src/routes/` | Dashboard UI (`+page.svelte`), login page (`/login`), and REST/SSE endpoints (`/api/*`) |
+| Path                          | Role                                                                                                  |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `src/hooks.server.ts`         | Session auth guard, redirects, and HTTP security headers                                              |
+| `src/lib/types.ts`            | Shared types (`UpsSnapshot`, `Client`, `PublicClient`, `Settings`, `SentinelState`)                   |
+| `src/lib/server/config.ts`    | Environment variable parsing and bounds validation                                                    |
+| `src/lib/server/auth.ts`      | Constant-time comparisons, 30-day session store (1000 cap), login rate limiter, NUT hook bearer check |
+| `src/lib/server/http.ts`      | Strict and best-effort JSON object request body readers                                               |
+| `src/lib/server/nut.ts`       | Built-in NUT TCP client (`LIST VAR/CMD/RW/UPS`, `GET DESC/TYPE`, `INSTCMD`, `SET VAR`)                |
+| `src/lib/server/store.ts`     | Validated client/settings store with atomic `0o600` persistence to `DATA_DIR/sentinel.json`           |
+| `src/lib/server/clients.ts`   | Heartbeat tracking, TCP reachability fallback, Wake-on-LAN, HTTP Ping and shutdown                    |
+| `src/lib/server/wol.ts`       | MAC validation and UDP magic packet sender                                                            |
+| `src/lib/server/policy.ts`    | On-battery grace timer, threshold triggers, ordered shutdown sequence with power-restore abort        |
+| `src/lib/server/ups.ts`       | Single-flight NUT poller, capability cache, redacted state publisher, control entrypoints             |
+| `src/lib/server/events.ts`    | In-process event bus and ring-buffered activity log                                                   |
+| `src/lib/server/bootstrap.ts` | One-time poller startup guard                                                                         |
+| `src/routes/`                 | Dashboard UI (`+page.svelte`), login page (`/login`), and REST/SSE endpoints (`/api/*`)               |
 
 ## API endpoints
 
-| Method & path | Auth | Purpose |
-|---------------|------|---------|
-| `POST /api/auth/login` | Public (rate-limited) | Validate `SENTINEL_PASSWORD` and set `sentinel_session` cookie |
-| `POST /api/auth/logout` | Session | Invalidate session and clear cookie |
-| `GET /api/state` | Session | Current redacted `SentinelState` snapshot |
-| `GET /api/stream` | Session | SSE stream of `state` events |
-| `GET / PATCH /api/settings` | Session | Read or update auto-shutdown policy settings |
-| `GET / POST /api/clients` | Session | List or register clients (`agentToken` redacted in responses) |
-| `PATCH / DELETE /api/clients/:id` | Session | Update or delete a client (blank `agentToken` preserves stored token) |
-| `POST /api/clients/:id/ping` | Session | Active `GET /status` check against the client agent |
-| `POST /api/clients/:id/wake` | Session | Send Wake-on-LAN magic packet |
-| `POST /api/clients/:id/shutdown` | Session | Trigger `POST /shutdown` on the client agent |
-| `POST /api/clients/heartbeat` | Per-client `agentToken` in JSON body | Record agent heartbeat and version |
-| `POST /api/ups/control` | Session | Run an advertised `INSTCMD` or set an advertised RW variable |
-| `POST /api/ups/event` | `SENTINEL_API_TOKEN` bearer header | NUT `upsmon` hook ingress that triggers an immediate poll |
+| Method & path                     | Auth                                 | Purpose                                                               |
+| --------------------------------- | ------------------------------------ | --------------------------------------------------------------------- |
+| `POST /api/auth/login`            | Public (rate-limited)                | Validate `SENTINEL_PASSWORD` and set `sentinel_session` cookie        |
+| `POST /api/auth/logout`           | Session                              | Invalidate session and clear cookie                                   |
+| `GET /api/state`                  | Session                              | Current redacted `SentinelState` snapshot                             |
+| `GET /api/stream`                 | Session                              | SSE stream of `state` events                                          |
+| `GET / PATCH /api/settings`       | Session                              | Read or update auto-shutdown policy settings                          |
+| `GET / POST /api/clients`         | Session                              | List or register clients (`agentToken` redacted in responses)         |
+| `PATCH / DELETE /api/clients/:id` | Session                              | Update or delete a client (blank `agentToken` preserves stored token) |
+| `POST /api/clients/:id/ping`      | Session                              | Active `GET /status` check against the client agent                   |
+| `POST /api/clients/:id/wake`      | Session                              | Send Wake-on-LAN magic packet                                         |
+| `POST /api/clients/:id/shutdown`  | Session                              | Trigger `POST /shutdown` on the client agent                          |
+| `POST /api/clients/heartbeat`     | Per-client `agentToken` in JSON body | Record agent heartbeat and version                                    |
+| `POST /api/ups/control`           | Session                              | Run an advertised `INSTCMD` or set an advertised RW variable          |
+| `POST /api/ups/event`             | `SENTINEL_API_TOKEN` bearer header   | NUT `upsmon` hook ingress that triggers an immediate poll             |
 
 ## Environment variables
 

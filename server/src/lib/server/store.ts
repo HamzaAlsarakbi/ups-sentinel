@@ -40,7 +40,7 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
 }
 
 function isValidHost(host: string): boolean {
-	if (!host || host.length > 253 || /[\s/@?#\\[\]\x00-\x1f\x7f]/.test(host)) return false;
+	if (!host || host.length > 253 || /[\s/@?#\\[\]\p{Cc}]/u.test(host)) return false;
 	if (host.includes(':')) {
 		try {
 			const u = new URL(`http://[${host}]:80/`);
@@ -83,13 +83,23 @@ function validateSettingsPatch(patch: unknown, current: Settings): Settings {
 		next.autoShutdownEnabled = assertBoolean(patch.autoShutdownEnabled, 'autoShutdownEnabled');
 	}
 	if (patch.onBatteryGraceSec !== undefined) {
-		next.onBatteryGraceSec = assertNumberRange(patch.onBatteryGraceSec, 'onBatteryGraceSec', 0, 86400);
+		next.onBatteryGraceSec = assertNumberRange(
+			patch.onBatteryGraceSec,
+			'onBatteryGraceSec',
+			0,
+			86400
+		);
 	}
 	if (patch.triggerOnLowBattery !== undefined) {
 		next.triggerOnLowBattery = assertBoolean(patch.triggerOnLowBattery, 'triggerOnLowBattery');
 	}
 	if (patch.chargeThresholdPct !== undefined) {
-		next.chargeThresholdPct = assertNumberRange(patch.chargeThresholdPct, 'chargeThresholdPct', 0, 100);
+		next.chargeThresholdPct = assertNumberRange(
+			patch.chargeThresholdPct,
+			'chargeThresholdPct',
+			0,
+			100
+		);
 	}
 	if (patch.runtimeThresholdSec !== undefined) {
 		next.runtimeThresholdSec = assertNumberRange(
@@ -124,7 +134,6 @@ function load(): StoreData {
 		};
 	} catch (err) {
 		if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
-			// eslint-disable-next-line no-console
 			console.error(`[sentinel] Failed to load ${file}: ${(err as Error).message}`);
 			try {
 				fs.renameSync(file, `${file}.corrupt.${Date.now()}`);
@@ -196,7 +205,10 @@ function normalizeAndValidate(input: Record<string, unknown>): Omit<Client, 'id'
 
 	const agentPort = assertIntRange(input.agentPort ?? 8765, 'agentPort', 1, 65535);
 	const agentToken = assertString(input.agentToken ?? '', 'agentToken');
-	const broadcastAddr = assertString(input.broadcastAddr ?? '255.255.255.255', 'broadcastAddr').trim();
+	const broadcastAddr = assertString(
+		input.broadcastAddr ?? '255.255.255.255',
+		'broadcastAddr'
+	).trim();
 	if (!isValidHost(broadcastAddr)) {
 		throw new ValidationError(`invalid broadcast address: ${broadcastAddr}`);
 	}
@@ -255,7 +267,10 @@ export async function addClient(input: ClientInput): Promise<Client> {
 	return { ...client };
 }
 
-export async function updateClient(id: string, patch: Partial<Client>): Promise<Client | undefined> {
+export async function updateClient(
+	id: string,
+	patch: Partial<Client>
+): Promise<Client | undefined> {
 	if (!isPlainObject(patch)) throw new ValidationError('client patch must be an object');
 	const data = load();
 	const idx = data.clients.findIndex((c) => c.id === id);

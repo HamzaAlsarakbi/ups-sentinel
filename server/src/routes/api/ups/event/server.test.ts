@@ -3,12 +3,14 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 const h = vi.hoisted(() => ({
 	checkApiToken: vi.fn(),
 	log: vi.fn(),
-	pollNow: vi.fn()
+	pollNow: vi.fn(),
+	observeNutEvent: vi.fn()
 }));
 
 vi.mock('$lib/server/auth', () => ({ checkApiToken: h.checkApiToken }));
 vi.mock('$lib/server/events', () => ({ bus: { log: h.log } }));
 vi.mock('$lib/server/ups', () => ({ pollNow: h.pollNow }));
+vi.mock('$lib/server/notifications', () => ({ observeNutEvent: h.observeNutEvent }));
 
 import { POST } from './+server';
 
@@ -41,6 +43,7 @@ describe('POST /api/ups/event', () => {
 		expect(res.status).toBe(200);
 		expect(h.log).toHaveBeenCalledWith('info', expect.stringContaining('UNKNOWN'));
 		expect(h.pollNow).toHaveBeenCalledOnce();
+		expect(h.observeNutEvent).toHaveBeenCalledWith('UNKNOWN', '');
 	});
 
 	it('logs sanitized single-line type and truncated message and calls pollNow()', async () => {
@@ -55,6 +58,7 @@ describe('POST /api/ups/event', () => {
 		expect(logged).toContain('line1');
 		expect(logged.length).toBeLessThan(280);
 		expect(h.pollNow).toHaveBeenCalledOnce();
+		expect(h.observeNutEvent).toHaveBeenCalledWith('ONBATT FAKE', expect.stringContaining('line1'));
 	});
 
 	it('tolerates malformed JSON and formats logs without parens when message is omitted', async () => {

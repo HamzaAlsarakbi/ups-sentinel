@@ -4,12 +4,20 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { config } from './config';
 import { isValidMac } from './wol';
-import type { Client, PublicClient, Settings, StoredPasskey } from '$lib/types';
+import type {
+	Client,
+	NotificationConfig,
+	NotificationEventsConfig,
+	PublicClient,
+	Settings,
+	StoredPasskey
+} from '$lib/types';
 
 interface StoreData {
 	clients: Client[];
 	settings: Settings;
 	passkeys: StoredPasskey[];
+	notifications: NotificationConfig;
 }
 
 export class ValidationError extends Error {
@@ -32,6 +40,121 @@ const DEFAULT_SETTINGS: Settings = {
 	runtimeThresholdSec: 300,
 	shutdownSelf: false
 };
+
+const DEFAULT_NOTIFICATION_EVENTS: NotificationEventsConfig = {
+	powerLoss: true,
+	lowBattery: true,
+	faults: true,
+	shutdowns: true,
+	powerRestored: true
+};
+
+const TELEGRAM_CHAT_ID_RE = /^(?:-?\d+|@[A-Za-z0-9_]{5,})$/;
+
+function defaultNotifications(): NotificationConfig {
+	const envNotif = config.notifications;
+	return {
+		discord: {
+			enabled: Boolean(envNotif?.discordWebhookUrl)
+		},
+		telegram: {
+			enabled: Boolean(envNotif?.telegramBotToken && envNotif?.telegramChatId),
+			chatId: ''
+		},
+		events: { ...DEFAULT_NOTIFICATION_EVENTS }
+	};
+}
+
+function mergeNotifications(raw: unknown): NotificationConfig {
+	const base = defaultNotifications();
+	if (!isPlainObject(raw)) return base;
+	const discord = isPlainObject(raw.discord) ? raw.discord : {};
+	const telegram = isPlainObject(raw.telegram) ? raw.telegram : {};
+	const events = isPlainObject(raw.events) ? raw.events : {};
+	return {
+		discord: {
+			enabled: typeof discord.enabled === 'boolean' ? discord.enabled : base.discord.enabled
+		},
+		telegram: {
+			enabled: typeof telegram.enabled === 'boolean' ? telegram.enabled : base.telegram.enabled,
+			chatId: typeof telegram.chatId === 'string' ? telegram.chatId : base.telegram.chatId
+		},
+		events: {
+			powerLoss: typeof events.powerLoss === 'boolean' ? events.powerLoss : base.events.powerLoss,
+			lowBattery:
+				typeof events.lowBattery === 'boolean' ? events.lowBattery : base.events.lowBattery,
+			faults: typeof events.faults === 'boolean' ? events.faults : base.events.faults,
+			shutdowns: typeof events.shutdowns === 'boolean' ? events.shutdowns : base.events.shutdowns,
+			powerRestored:
+				typeof events.powerRestored === 'boolean' ? events.powerRestored : base.events.powerRestored
+		}
+	};
+}
+
+export interface NotificationConfigPatch {
+	discord?: { enabled?: boolean };
+	telegram?: { enabled?: boolean; chatId?: string };
+	events?: Partial<NotificationEventsConfig>;
+}
+
+function validateNotificationPatch(
+	patch: unknown,
+	current: NotificationConfig
+): NotificationConfig {
+	if (!isPlainObject(patch)) {
+		throw new ValidationError('notification config patch must be an object');
+	}
+	const next: NotificationConfig = {
+		discord: { ...current.discord },
+		telegram: { ...current.telegram },
+		events: { ...current.events }
+	};
+
+	if (patch.discord !== undefined) {
+		if (!isPlainObject(patch.discord)) {
+			throw new ValidationError('discord config must be an object');
+		}
+		if (patch.discord.enabled !== undefined) {
+			next.discord.enabled = assertBoolean(patch.discord.enabled, 'discord.enabled');
+		}
+	}
+
+	if (patch.telegram !== undefined) {
+		if (!isPlainObject(patch.telegram)) {
+			throw new ValidationError('telegram config must be an object');
+		}
+		if (patch.telegram.enabled !== undefined) {
+			next.telegram.enabled = assertBoolean(patch.telegram.enabled, 'telegram.enabled');
+		}
+		if (patch.telegram.chatId !== undefined) {
+			const trimmed = assertString(patch.telegram.chatId, 'telegram.chatId').trim();
+			if (trimmed !== '' && !TELEGRAM_CHAT_ID_RE.test(trimmed)) {
+				throw new ValidationError('telegram.chatId must be numeric or @username');
+			}
+			next.telegram.chatId = trimmed;
+		}
+	}
+
+	if (patch.events !== undefined) {
+		if (!isPlainObject(patch.events)) {
+			throw new ValidationError('events config must be an object');
+		}
+		const keys: Array<keyof NotificationEventsConfig> = [
+			'powerLoss',
+			'lowBattery',
+			'faults',
+			'shutdowns',
+			'powerRestored'
+		];
+		for (const k of keys) {
+			if (patch.events[k] !== undefined) {
+				next.events[k] = assertBoolean(patch.events[k], `events.${k}`);
+			}
+		}
+	}
+
+	return next;
+}
 
 const HOSTNAME_RE =
 	/^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$/;
@@ -132,7 +255,8 @@ function load(): StoreData {
 		cache = {
 			clients: Array.isArray(parsed.clients) ? parsed.clients : [],
 			settings: { ...DEFAULT_SETTINGS, ...(isPlainObject(parsed.settings) ? parsed.settings : {}) },
-			passkeys: Array.isArray(parsed.passkeys) ? parsed.passkeys : []
+			passkeys: Array.isArray(parsed.passkeys) ? parsed.passkeys : [],
+			notifications: mergeNotifications(parsed.notifications)
 		};
 	} catch (err) {
 		if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
@@ -143,7 +267,12 @@ function load(): StoreData {
 				/* best-effort backup */
 			}
 		}
-		cache = { clients: [], settings: { ...DEFAULT_SETTINGS }, passkeys: [] };
+		cache = {
+			clients: [],
+			settings: { ...DEFAULT_SETTINGS },
+			passkeys: [],
+			notifications: defaultNotifications()
+		};
 	}
 	return cache;
 }
@@ -329,4 +458,22 @@ export async function deletePasskey(id: string): Promise<boolean> {
 	if (data.passkeys.length === before) return false;
 	await persist();
 	return true;
+}
+
+export function getNotificationConfig(): NotificationConfig {
+	const n = load().notifications;
+	return {
+		discord: { ...n.discord },
+		telegram: { ...n.telegram },
+		events: { ...n.events }
+	};
+}
+
+export async function updateNotificationConfig(
+	patch: NotificationConfigPatch
+): Promise<NotificationConfig> {
+	const data = load();
+	data.notifications = validateNotificationPatch(patch, data.notifications);
+	await persist();
+	return getNotificationConfig();
 }

@@ -11,6 +11,8 @@ async function loadConfig(env: Record<string, string | undefined>) {
 			k.startsWith('SENTINEL_') ||
 			k.startsWith('POLL_') ||
 			k.startsWith('WEBAUTHN_') ||
+			k.startsWith('DISCORD_') ||
+			k.startsWith('TELEGRAM_') ||
 			k === 'DATA_DIR' ||
 			k === 'SELF_SHUTDOWN_CMD' ||
 			k === 'HEARTBEAT_TIMEOUT_MS' ||
@@ -41,6 +43,12 @@ describe('config defaults', () => {
 		expect(config.heartbeatTimeoutMs).toBe(45000);
 		// Secure cookies are OFF by default so login works on a plain-HTTP LAN.
 		expect(config.cookieSecure).toBe(false);
+		expect(config.secretKey).toBe('');
+		expect(config.notifications).toEqual({
+			discordWebhookUrl: '',
+			telegramBotToken: '',
+			telegramChatId: ''
+		});
 	});
 });
 
@@ -83,6 +91,21 @@ describe('string parsing', () => {
 		expect(cfg.webauthn.origin).toBe('https://ups.example.com');
 		expect(cfg.apiToken).toBe('hook-token');
 		expect(cfg.selfShutdownCmd).toBe('/sbin/shutdown -h now');
+	});
+
+	it('reads notification and secret key env vars', async () => {
+		const cfg = await loadConfig({
+			SENTINEL_SECRET_KEY: 'a'.repeat(64),
+			DISCORD_WEBHOOK_URL: 'https://discord.com/api/webhooks/12345/abcdef12345',
+			TELEGRAM_BOT_TOKEN: '123456:ABCDEFGHIJKLMNOPQRSTUVWX',
+			TELEGRAM_CHAT_ID: '-1001234567890'
+		});
+		expect(cfg.secretKey).toBe('a'.repeat(64));
+		expect(cfg.notifications.discordWebhookUrl).toBe(
+			'https://discord.com/api/webhooks/12345/abcdef12345'
+		);
+		expect(cfg.notifications.telegramBotToken).toBe('123456:ABCDEFGHIJKLMNOPQRSTUVWX');
+		expect(cfg.notifications.telegramChatId).toBe('-1001234567890');
 	});
 });
 

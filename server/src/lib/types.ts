@@ -104,6 +104,65 @@ export interface PublicPasskey {
 	createdAt: number;
 }
 
+export type AlertEventType =
+	'power_loss' | 'low_battery' | 'ups_fault' | 'shutdown' | 'power_restored';
+
+export type NotificationChannel = 'discord' | 'telegram';
+
+export type CredentialSource = 'none' | 'stored' | 'env';
+
+export interface NotificationEventsConfig {
+	powerLoss: boolean;
+	lowBattery: boolean;
+	faults: boolean;
+	shutdowns: boolean;
+	powerRestored: boolean;
+}
+
+export interface NotificationConfig {
+	discord: {
+		enabled: boolean;
+	};
+	telegram: {
+		enabled: boolean;
+		chatId: string;
+	};
+	events: NotificationEventsConfig;
+}
+
+export interface ChannelDeliveryStatus {
+	lastSentAt: number | null;
+	lastOk: boolean | null;
+	lastError: string | null;
+	lastErrorAt: number | null;
+}
+
+export interface ChannelTestResult {
+	ok: boolean;
+	status: number | null;
+	latencyMs: number;
+	error: string | null;
+}
+
+export interface PublicNotificationState {
+	discord: {
+		enabled: boolean;
+		hasWebhookUrl: boolean;
+		source: CredentialSource;
+		status: ChannelDeliveryStatus;
+	};
+	telegram: {
+		enabled: boolean;
+		hasBotToken: boolean;
+		tokenSource: CredentialSource;
+		chatId: string;
+		chatIdSource: CredentialSource;
+		status: ChannelDeliveryStatus;
+	};
+	events: NotificationEventsConfig;
+	credentialsUnreadable: boolean;
+}
+
 /** The full state object pushed to the browser over SSE. */
 export interface SentinelState {
 	ups: UpsSnapshot | null;
@@ -116,5 +175,6 @@ export interface SentinelState {
 		nextActionAt: number | null;
 		message: string;
 	};
+	notifications: PublicNotificationState;
 	log: LogEntry[];
 }

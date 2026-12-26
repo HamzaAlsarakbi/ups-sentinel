@@ -3,6 +3,11 @@ import { config } from './config';
 import { bus } from './events';
 import { getClients, getSettings } from './store';
 import { shutdown } from './clients';
+import {
+	notifyShutdownAborted,
+	notifyShutdownFinished,
+	notifyShutdownStarted
+} from './notifications';
 import type { UpsSnapshot } from '$lib/types';
 
 interface PolicyState {
@@ -62,12 +67,24 @@ async function runSequence(reason: string) {
 		.filter((c) => c.enabled)
 		.sort((a, b) => a.shutdownOrder - b.shutdownOrder);
 
+	const succeeded: string[] = [];
+	const failed: Array<{ name: string; error: string }> = [];
+	void notifyShutdownStarted(
+		reason,
+		clients.map((c) => c.name)
+	).catch(() => {});
+
 	for (const client of clients) {
 		if (ac.signal.aborted) break;
 		try {
 			await shutdown(client);
-		} catch {
+			succeeded.push(client.name);
+		} catch (err) {
 			// shutdown() already logged the failure; continue with the rest.
+			failed.push({
+				name: client.name,
+				error: err instanceof Error ? err.message : 'shutdown failed'
+			});
 		}
 		if (ac.signal.aborted) break;
 		if (client.shutdownDelaySec > 0) {
@@ -78,6 +95,7 @@ async function runSequence(reason: string) {
 
 	if (ac.signal.aborted) {
 		bus.log('info', 'Client shutdown sequence aborted — power restored');
+		void notifyShutdownAborted(succeeded, failed).catch(() => {});
 		state.sequenceRunning = false;
 		if (sequenceAbort === ac) sequenceAbort = null;
 		state.message = 'On line power';
@@ -87,8 +105,16 @@ async function runSequence(reason: string) {
 
 	bus.log('info', 'Client shutdown sequence complete');
 
+	const willShutdownSelf = settings.shutdownSelf && Boolean(config.selfShutdownCmd);
+	const finishAlert = notifyShutdownFinished(reason, {
+		succeeded,
+		failed,
+		shutdownSelf: willShutdownSelf
+	}).catch(() => {});
+
 	if (settings.shutdownSelf) {
 		if (config.selfShutdownCmd) {
+			await Promise.race([finishAlert, new Promise<void>((resolve) => setTimeout(resolve, 5000))]);
 			bus.log('warn', `Running self-shutdown command: ${config.selfShutdownCmd}`);
 			exec(config.selfShutdownCmd, (err: Error | null) => {
 				if (err) bus.log('error', `Self-shutdown command failed: ${err.message}`);

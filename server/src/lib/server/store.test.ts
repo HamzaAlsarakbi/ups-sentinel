@@ -335,3 +335,96 @@ describe('passkeys CRUD', () => {
 		expect(await deletePasskey('cred-1')).toBe(false);
 	});
 });
+
+describe('notifications config', () => {
+	it('returns defaults with all 5 events enabled and channels disabled when env is empty', async () => {
+		const { getNotificationConfig } = await freshStore();
+		expect(getNotificationConfig()).toEqual({
+			discord: { enabled: false },
+			telegram: { enabled: false, chatId: '' },
+			events: {
+				powerLoss: true,
+				lowBattery: true,
+				faults: true,
+				shutdowns: true,
+				powerRestored: true
+			}
+		});
+	});
+
+	it('enables channels by default from env when notifications block is absent, and prefers persisted booleans afterward', async () => {
+		tmpDir = mkTmpDir();
+		vi.resetModules();
+		vi.doMock('./config', () => ({
+			config: {
+				dataDir: tmpDir,
+				notifications: {
+					discordWebhookUrl: 'https://discord.com/api/webhooks/1/abc',
+					telegramBotToken: '12345:ABCDEFGHIJKLMNOPQRSTUVWX',
+					telegramChatId: '-100123456'
+				}
+			}
+		}));
+		const s1 = await import('./store');
+		expect(s1.getNotificationConfig().discord.enabled).toBe(true);
+		expect(s1.getNotificationConfig().telegram.enabled).toBe(true);
+		expect(s1.getNotificationConfig().telegram.chatId).toBe('');
+
+		// Persist explicit false and reload — persisted booleans must win over env defaults
+		await s1.updateNotificationConfig({
+			discord: { enabled: false },
+			telegram: { enabled: false, chatId: '@ops_room' },
+			events: { powerRestored: false }
+		});
+
+		vi.resetModules();
+		vi.doMock('./config', () => ({
+			config: {
+				dataDir: tmpDir,
+				notifications: {
+					discordWebhookUrl: 'https://discord.com/api/webhooks/1/abc',
+					telegramBotToken: '12345:ABCDEFGHIJKLMNOPQRSTUVWX',
+					telegramChatId: '-100123456'
+				}
+			}
+		}));
+		const s2 = await import('./store');
+		const loaded = s2.getNotificationConfig();
+		expect(loaded.discord.enabled).toBe(false);
+		expect(loaded.telegram).toEqual({ enabled: false, chatId: '@ops_room' });
+		expect(loaded.events.powerRestored).toBe(false);
+		expect(loaded.events.powerLoss).toBe(true);
+	});
+
+	it('validates notification config patches and throws ValidationError on invalid fields or chatId', async () => {
+		const { updateNotificationConfig, getNotificationConfig, ValidationError } = await freshStore();
+
+		await expect(
+			updateNotificationConfig(null as unknown as Record<string, unknown>)
+		).rejects.toBeInstanceOf(ValidationError);
+		await expect(
+			updateNotificationConfig({ discord: 'bad' as unknown as { enabled: boolean } })
+		).rejects.toBeInstanceOf(ValidationError);
+		await expect(
+			updateNotificationConfig({ discord: { enabled: 'yes' as unknown as boolean } })
+		).rejects.toBeInstanceOf(ValidationError);
+		await expect(
+			updateNotificationConfig({ telegram: { chatId: 'invalid chat!' } })
+		).rejects.toBeInstanceOf(ValidationError);
+		await expect(updateNotificationConfig({ telegram: { chatId: '@ab' } })).rejects.toBeInstanceOf(
+			ValidationError
+		);
+		await expect(
+			updateNotificationConfig({ events: { powerLoss: 1 as unknown as boolean } })
+		).rejects.toBeInstanceOf(ValidationError);
+
+		// Valid chatId clears and updates, defensive copy check
+		const u = await updateNotificationConfig({ telegram: { chatId: ' -1001234567 ' } });
+		expect(u.telegram.chatId).toBe('-1001234567');
+		u.telegram.chatId = 'mutated';
+		expect(getNotificationConfig().telegram.chatId).toBe('-1001234567');
+
+		const cleared = await updateNotificationConfig({ telegram: { chatId: '' } });
+		expect(cleared.telegram.chatId).toBe('');
+	});
+});

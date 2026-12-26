@@ -85,6 +85,12 @@ describe('handle — auth enabled, no valid session', () => {
 		expect((res as Response).status).toBe(401);
 		expect((res as Response).headers.get('content-type')).toBe('application/json');
 		await expect((res as Response).json()).resolves.toEqual({ error: 'unauthorized' });
+
+		const notifRes = await run('/api/notifications');
+		expect((notifRes.res as Response).status).toBe(401);
+
+		const testRes = await run('/api/notifications/test');
+		expect((testRes.res as Response).status).toBe(401);
 	});
 
 	it('lets the login page through without a session', async () => {

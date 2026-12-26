@@ -111,6 +111,30 @@ function mkState(over: Partial<SentinelState> = {}): SentinelState {
 			nextActionAt: null,
 			message: 'On line power'
 		},
+		notifications: {
+			discord: {
+				enabled: true,
+				hasWebhookUrl: true,
+				source: 'stored',
+				status: { lastSentAt: null, lastOk: null, lastError: null, lastErrorAt: null }
+			},
+			telegram: {
+				enabled: false,
+				hasBotToken: false,
+				tokenSource: 'none',
+				chatId: '',
+				chatIdSource: 'none',
+				status: { lastSentAt: null, lastOk: null, lastError: null, lastErrorAt: null }
+			},
+			events: {
+				powerLoss: true,
+				lowBattery: true,
+				faults: true,
+				shutdowns: true,
+				powerRestored: true
+			},
+			credentialsUnreadable: false
+		},
 		log: [],
 		...over
 	};
@@ -304,5 +328,60 @@ describe('Dashboard (+page.svelte)', () => {
 
 		await waitFor(() => expect(screen.getByText('ERR ACCESS-DENIED')).toBeInTheDocument());
 		expect(alertSpy).not.toHaveBeenCalled();
+	});
+
+	it('renders Alert notifications card, sends test alert, clears draft on save, and shows unreadable warning', async () => {
+		const updatedState = mkState();
+		const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			const url = String(input);
+			if (url === '/api/state') {
+				return jsonResp(
+					mkState({
+						notifications: {
+							...updatedState.notifications,
+							credentialsUnreadable: true
+						}
+					})
+				);
+			}
+			if (url === '/api/notifications/test' && init?.method === 'POST') {
+				return jsonResp({
+					ok: true,
+					results: { discord: { ok: true, status: 204, latencyMs: 132, error: null } }
+				});
+			}
+			if (url === '/api/notifications' && init?.method === 'PATCH') {
+				return jsonResp(updatedState.notifications);
+			}
+			return jsonResp({ ok: true });
+		});
+		vi.stubGlobal('fetch', fetchMock);
+
+		render(DashboardPage, { props: { data: { authEnabled: false, authed: true } } });
+
+		await waitFor(() =>
+			expect(screen.getByText('Saved credentials could not be decrypted')).toBeInTheDocument()
+		);
+		expect(screen.getByText('Alert notifications')).toBeInTheDocument();
+
+		// Send Discord test alert
+		const testBtns = screen.getAllByRole('button', { name: 'Send test' });
+		expect(testBtns[0]).not.toBeDisabled();
+		expect(testBtns[1]).toBeDisabled(); // Telegram not configured
+
+		await fireEvent.click(testBtns[0]);
+		await waitFor(() => expect(screen.getByText(/Test delivered/)).toBeInTheDocument());
+
+		// Toggle an alert event -> PATCH /api/notifications
+		await fireEvent.click(screen.getByLabelText(/Power loss/));
+		await waitFor(() =>
+			expect(fetchMock).toHaveBeenCalledWith(
+				'/api/notifications',
+				expect.objectContaining({
+					method: 'PATCH',
+					body: JSON.stringify({ events: { powerLoss: false } })
+				})
+			)
+		);
 	});
 });

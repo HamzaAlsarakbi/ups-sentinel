@@ -3,6 +3,7 @@ import type { RequestHandler } from './$types';
 import { checkApiToken } from '$lib/server/auth';
 import { bus } from '$lib/server/events';
 import { pollNow } from '$lib/server/ups';
+import { observeNutEvent } from '$lib/server/notifications';
 import { tryReadJsonObject } from '$lib/server/http';
 
 function sanitizeLogText(value: unknown, maxLen: number): string {
@@ -32,5 +33,6 @@ export const POST: RequestHandler = async ({ request }) => {
 		message ? `NUT event received: ${type} (${message})` : `NUT event received: ${type}`
 	);
 	await pollNow();
+	observeNutEvent(type, message);
 	return json({ ok: true });
 };

@@ -5,6 +5,7 @@ import * as nut from './nut';
 import { getClients, getSettings, sanitizeClient } from './store';
 import { refreshReachability, statusOf } from './clients';
 import { evaluate, getPolicyState } from './policy';
+import { getPublicNotificationState, observeSnapshot } from './notifications';
 import type { SentinelState, UpsCapabilities, UpsSnapshot } from '$lib/types';
 
 function num(v: string | undefined): number | null {
@@ -71,6 +72,7 @@ export function buildState(): SentinelState {
 		clients,
 		settings: getSettings(),
 		policy: getPolicyState(),
+		notifications: getPublicNotificationState(),
 		log: bus.recentLog()
 	};
 }
@@ -129,7 +131,10 @@ async function doPoll() {
 		/* non-fatal */
 	}
 
-	if (snapshot) evaluate(snapshot);
+	if (snapshot) {
+		evaluate(snapshot);
+		observeSnapshot(snapshot);
+	}
 	publishState();
 }
 
@@ -177,6 +182,7 @@ export function start() {
 		);
 	}
 	bus.on?.('policy-changed', publishState);
+	bus.on?.('notifications-changed', publishState);
 	process.once('sveltekit:shutdown', stop);
 	void poll().finally(() => scheduleNext());
 }
@@ -188,6 +194,7 @@ export function stop() {
 		timer = null;
 	}
 	bus.off?.('policy-changed', publishState);
+	bus.off?.('notifications-changed', publishState);
 }
 
 // ---- Control operations ----

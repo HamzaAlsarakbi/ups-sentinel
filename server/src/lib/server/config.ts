@@ -51,7 +51,15 @@ export const config = {
 	/** Optional command run on the host after clients are shut down (e.g. for golem itself). */
 	selfShutdownCmd: str('SELF_SHUTDOWN_CMD', ''),
 	/** Mark a client offline if no heartbeat within this many ms. */
-	heartbeatTimeoutMs: int('HEARTBEAT_TIMEOUT_MS', 45000, 1000)
+	heartbeatTimeoutMs: int('HEARTBEAT_TIMEOUT_MS', 45000, 1000),
+	/** Optional 64-hex key or passphrase for encrypting credentials.enc (AES-256-GCM). */
+	secretKey: str('SENTINEL_SECRET_KEY', ''),
+	/** Optional env-level alert channel defaults / fallbacks. */
+	notifications: {
+		discordWebhookUrl: str('DISCORD_WEBHOOK_URL', ''),
+		telegramBotToken: str('TELEGRAM_BOT_TOKEN', ''),
+		telegramChatId: str('TELEGRAM_CHAT_ID', '')
+	}
 };
 
 export type Config = typeof config;

@@ -49,7 +49,7 @@ function mkEvent(opts: { body?: unknown; authed?: boolean; id?: string } = {}) {
 		url: new URL('http://localhost:3000/api/auth/passkey'),
 		request: {
 			headers: new Headers({ origin: 'http://localhost:3000' }),
-			json: async () => opts.body ?? {}
+			json: async () => ('body' in opts ? opts.body : {})
 		},
 		locals: { authed: opts.authed ?? false },
 		params: { id: opts.id ?? 'pk-1' },
@@ -113,6 +113,16 @@ describe('passkey login routes', () => {
 		});
 		expect(h.recordLoginFailure).toHaveBeenCalledWith('127.0.0.1');
 
+		// Valid JSON `null` or invalid field types return 400 and still record failure.
+		h.recordLoginFailure.mockClear();
+		await expect(loginVerifyPOST(mkEvent({ body: null }).event)).rejects.toMatchObject({
+			status: 400
+		});
+		await expect(
+			loginVerifyPOST(mkEvent({ body: { challengeId: 123, response: [] } }).event)
+		).rejects.toMatchObject({ status: 400 });
+		expect(h.recordLoginFailure).toHaveBeenCalledTimes(2);
+
 		h.finishPasskeyLogin.mockResolvedValue(null);
 		await expect(
 			loginVerifyPOST(mkEvent({ body: { challengeId: 'c1', response: { id: 'pk-1' } } }).event)
@@ -151,15 +161,29 @@ describe('passkey register & delete routes', () => {
 		const optRes = await registerOptionsPOST(mkEvent({ authed: false }).event);
 		expect(optRes.status).toBe(200);
 
+		// Valid JSON `null` or invalid field types return 400; non-string `name` is ignored.
+		await expect(registerVerifyPOST(mkEvent({ body: null }).event)).rejects.toMatchObject({
+			status: 400
+		});
+		await expect(
+			registerVerifyPOST(mkEvent({ body: { challengeId: 42, response: 'bad' } }).event)
+		).rejects.toMatchObject({ status: 400 });
+
 		h.finishPasskeyRegistration.mockResolvedValue({
-			passkey: { id: 'pk-new', name: 'My Key', createdAt: 10 },
+			passkey: { id: 'pk-new', name: 'Passkey 1', createdAt: 10 },
 			token: 'tok-reg'
 		});
 		const { event, cookies } = mkEvent({
-			body: { challengeId: 'c2', response: { id: 'pk-new' }, name: 'My Key' }
+			body: { challengeId: 'c2', response: { id: 'pk-new' }, name: 999 }
 		});
 		const verRes = await registerVerifyPOST(event);
 		expect(verRes.status).toBe(200);
+		expect(h.finishPasskeyRegistration).toHaveBeenCalledWith(
+			'c2',
+			{ id: 'pk-new' },
+			expect.any(Object),
+			undefined
+		);
 		expect(cookies.set).toHaveBeenCalledWith(
 			'sentinel_session',
 			'tok-reg',

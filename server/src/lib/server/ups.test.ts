@@ -15,7 +15,8 @@ const h = vi.hoisted(() => ({
 		subscriptions: []
 	})),
 	evaluateUpsAlerts: vi.fn(),
-	handlePolicyAlert: vi.fn()
+	handlePolicyAlert: vi.fn(),
+	observeSnapshot: vi.fn()
 }));
 
 vi.mock('./nut', () => ({
@@ -68,6 +69,33 @@ vi.mock('./push', () => ({
 	evaluateUpsAlerts: h.evaluateUpsAlerts,
 	handlePolicyAlert: h.handlePolicyAlert
 }));
+vi.mock('./notifications', () => ({
+	observeSnapshot: h.observeSnapshot,
+	getPublicNotificationState: () => ({
+		discord: {
+			enabled: false,
+			hasWebhookUrl: false,
+			source: 'none',
+			status: { lastSentAt: null, lastOk: null, lastError: null, lastErrorAt: null }
+		},
+		telegram: {
+			enabled: false,
+			hasBotToken: false,
+			tokenSource: 'none',
+			chatId: '',
+			chatIdSource: 'none',
+			status: { lastSentAt: null, lastOk: null, lastError: null, lastErrorAt: null }
+		},
+		events: {
+			powerLoss: true,
+			lowBattery: true,
+			faults: true,
+			shutdowns: true,
+			powerRestored: true
+		},
+		credentialsUnreadable: false
+	})
+}));
 vi.mock('./events', () => ({
 	bus: busMock
 }));
@@ -110,6 +138,8 @@ describe('buildState', () => {
 		expect(state.settings.autoShutdownEnabled).toBe(true);
 		expect(state.policy.message).toBe('ok');
 		expect(state.push.vapidPublicKey).toBe('pub-test');
+		expect(state.notifications.discord.hasWebhookUrl).toBe(false);
+		expect(state.notifications.events.powerLoss).toBe(true);
 	});
 
 	it('sorts clients by shutdownOrder then name tiebreaker', async () => {
@@ -143,6 +173,7 @@ describe('poll', () => {
 		expect(snap.inputVoltage).toBe(230.5);
 		expect(h.evaluate).toHaveBeenCalledWith(snap);
 		expect(h.evaluateUpsAlerts).toHaveBeenCalledWith(snap);
+		expect(h.observeSnapshot).toHaveBeenCalledWith(snap);
 	});
 
 	it('detects on-battery + low-battery status', async () => {

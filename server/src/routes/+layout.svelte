@@ -30,7 +30,15 @@
 
 <svelte:head>
 	<link rel="icon" href={favicon} />
-	<title>UPS Sentinel</title>
+	{#if __DEMO_MODE__}
+		<title>UPS Sentinel - Interactive Demo</title>
+		<meta
+			name="description"
+			content="Interactive browser demo of UPS Sentinel with a simulated CyberPower CP1500PFCLCDa and homelab shutdown rail."
+		/>
+	{:else}
+		<title>UPS Sentinel</title>
+	{/if}
 </svelte:head>
 
 {@render children()}

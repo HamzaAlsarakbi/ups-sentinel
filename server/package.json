@@ -6,7 +6,9 @@
 	"packageManager": "pnpm@10.26.1",
 	"scripts": {
 		"dev": "vite dev",
+		"dev:demo": "DEMO_MODE=1 vite dev",
 		"build": "vite build",
+		"build:demo": "DEMO_MODE=1 vite build && node -e \"import('node:fs').then((fs) => fs.copyFileSync('../deploy/cloudflare/_headers', 'build-demo/_headers'))\"",
 		"preview": "vite preview",
 		"start": "node build",
 		"prepare": "svelte-kit sync || echo ''",
@@ -25,6 +27,7 @@
 		"@fontsource/ibm-plex-sans": "^6.0.0",
 		"@simplewebauthn/browser": "^14.2.0",
 		"@sveltejs/adapter-node": "^5.2.12",
+		"@sveltejs/adapter-static": "^3.0.11",
 		"@sveltejs/kit": "^2.57.0",
 		"@sveltejs/vite-plugin-svelte": "^7.0.0",
 		"@testing-library/jest-dom": "^8.0.0",

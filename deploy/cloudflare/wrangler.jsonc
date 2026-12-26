@@ -1,0 +1,15 @@
+{
+	"name": "ups-sentinel-demo",
+	"compatibility_date": "2025-12-01",
+	"workers_dev": false,
+	"routes": [
+		{
+			"pattern": "ups-sentinel-demo.hamzaalsarakbi.com",
+			"custom_domain": true
+		}
+	],
+	"assets": {
+		"directory": "../../server/build-demo",
+		"not_found_handling": "404-page"
+	}
+}

@@ -5,9 +5,13 @@
 	import { buildClientPayload, type ClientForm } from '$lib/ui';
 	import { clampNonNegativeInt, deriveClientStatus, filterUserRwVariables } from '$lib/ui/format';
 	import { APP_LOGOS, getStoredLogo, type AppLogoConcept } from '$lib/ui/icons';
+	import { isDemoMode } from '$lib/demo/flag';
+	import { apiRequest, fetchState, subscribeState } from '$lib/client/transport';
 	import AppLogo from '$lib/components/AppLogo.svelte';
+	import DemoBar from '$lib/components/DemoBar.svelte';
 	import Icon from '$lib/components/Icon.svelte';
 	import UpsHero from '$lib/components/UpsHero.svelte';
+	import NotificationsCard from '$lib/components/NotificationsCard.svelte';
 	import ConfirmDialog, { type ConfirmRequest } from '$lib/components/ConfirmDialog.svelte';
 	import ClientDialog from '$lib/components/ClientDialog.svelte';
 	import PushNotificationsPanel from '$lib/components/PushNotificationsPanel.svelte';
@@ -63,38 +67,26 @@
 	onMount(() => {
 		activeLogo = getStoredLogo();
 
-		fetch('/api/state')
-			.then((r) => (r.ok ? r.json() : null))
-			.then((s) => {
-				if (s) appState = s;
-			})
-			.catch(() => {});
-
-		const es = new EventSource('/api/stream');
-		es.addEventListener('state', (e) => {
-			appState = JSON.parse((e as MessageEvent).data);
-			connected = true;
+		void fetchState().then((s) => {
+			if (s) appState = s;
 		});
-		es.onerror = () => {
-			connected = false;
-		};
-		es.onopen = () => {
-			connected = true;
-		};
-		return () => es.close();
+
+		return subscribeState(
+			(s) => {
+				appState = s;
+			},
+			(isConnected) => {
+				connected = isConnected;
+			}
+		);
 	});
 
 	async function api(path: string, method = 'POST', body?: unknown) {
-		const res = await fetch(path, {
-			method,
-			headers: body ? { 'content-type': 'application/json' } : undefined,
-			body: body ? JSON.stringify(body) : undefined
+		return apiRequest(path, method, body, {
+			onUnauthorized: () => {
+				location.href = '/login';
+			}
 		});
-		if (!res.ok) {
-			const err = await res.json().catch(() => ({ message: res.statusText }));
-			throw new Error(err.message || err.error || `HTTP ${res.status}`);
-		}
-		return res.json().catch(() => ({}));
 	}
 
 	async function withBusy(key: string, fn: () => Promise<unknown>): Promise<boolean> {
@@ -111,8 +103,8 @@
 	}
 
 	async function refresh() {
-		const res = await fetch('/api/state');
-		if (res.ok) appState = await res.json();
+		const s = await fetchState();
+		if (s) appState = s;
 	}
 
 	// ---------- UPS commands ----------
@@ -265,7 +257,12 @@
 	function pingClient(c: PublicClient) {
 		if (!c.ip.trim()) return;
 		withBusy('ping:' + c.id, async () => {
-			const r = await api(`/api/clients/${c.id}/ping`, 'POST');
+			const r = (await api(`/api/clients/${c.id}/ping`, 'POST')) as {
+				ok: boolean;
+				latencyMs: number;
+				version?: string | null;
+				error?: string | null;
+			};
 			pingMsg = {
 				...pingMsg,
 				[c.id]: r.ok
@@ -305,6 +302,10 @@
 </script>
 
 <main class="wrap">
+	{#if isDemoMode()}
+		<DemoBar />
+	{/if}
+
 	<header class="topbar spring-in" style="--stagger: 0">
 		<a class="brand" href={resolve('/')}>
 			<span class="brand-mark-slot"><AppLogo id={activeLogo.id} /></span>
@@ -317,7 +318,9 @@
 		<nav class="nav-pills" aria-label="Primary pages">
 			<a class="nav-pill active" href={resolve('/')}>Console</a>
 			<a class="nav-pill" href={resolve('/icons')}>Icons gallery</a>
-			<a class="nav-pill" href={resolve('/login')}>Passkey</a>
+			{#if !isDemoMode()}
+				<a class="nav-pill" href={resolve('/login')}>Passkey</a>
+			{/if}
 		</nav>
 
 		<div class="topbar-right">
@@ -934,6 +937,18 @@
 			{/if}
 		</div>
 	</section>
+
+	<!-- Alert Notifications -->
+	<NotificationsCard
+		notifications={appState?.notifications ?? null}
+		onToast={pushToast}
+		onConfirm={(req) => {
+			confirmReq = req;
+		}}
+		onUpdated={(next) => {
+			if (appState) appState = { ...appState, notifications: next };
+		}}
+	/>
 
 	<!-- Push Notifications -->
 	<PushNotificationsPanel

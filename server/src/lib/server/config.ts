@@ -57,6 +57,14 @@ export const config = {
 		publicKey: str('VAPID_PUBLIC_KEY', ''),
 		privateKey: str('VAPID_PRIVATE_KEY', ''),
 		subject: str('VAPID_SUBJECT', 'mailto:ups-sentinel@example.com')
+	},
+	/** Optional 64-hex key or passphrase for encrypting credentials.enc (AES-256-GCM). */
+	secretKey: str('SENTINEL_SECRET_KEY', ''),
+	/** Optional env-level alert channel defaults / fallbacks. */
+	notifications: {
+		discordWebhookUrl: str('DISCORD_WEBHOOK_URL', ''),
+		telegramBotToken: str('TELEGRAM_BOT_TOKEN', ''),
+		telegramChatId: str('TELEGRAM_CHAT_ID', '')
 	}
 };
 

@@ -4,6 +4,19 @@ Self-hosted UPS monitoring and client power orchestration. Sentinel watches a US
 
 > Built for a CyberPower **CP1500PFCLCDa** (USB `0764:0601`) on a Linux host, and compatible with any [NUT-supported UPS](https://networkupstools.org/stable-hcl.html).
 
+## Live interactive demo
+
+Try the dashboard in your browser at [ups-sentinel-demo.hamzaalsarakbi.com](https://ups-sentinel-demo.hamzaalsarakbi.com). It runs the real SvelteKit UI against an in-browser simulation of a CyberPower `CP1500PFCLCDa` and four homelab clients (all changes stay local to your browser tab).
+
+To run or build the demo locally from `server/`:
+
+```bash
+pnpm dev:demo     # live dev server with the simulated UPS and fleet
+pnpm build:demo   # static build into server/build-demo/ for Cloudflare Workers
+```
+
+GitHub Actions automatically deploys pushes on `main` to Cloudflare Workers using `deploy/cloudflare/wrangler.jsonc` and the repository secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`.
+
 ## Status and notes
 
 - **Hardware.** The unit tested during development reports itself as `CP1500PFCLCDa` (`0764:0601`), labeled "PR1500LCDRT2U" in `usb.ids`. Its capabilities were probed live; see [`docs/HARDWARE.md`](docs/HARDWARE.md). For other models, the dashboard adapts to what `upscmd -l` and `upsrw -l` report.
@@ -19,6 +32,7 @@ Self-hosted UPS monitoring and client power orchestration. Sentinel watches a US
 - **Machine management.** Register machines with MAC and/or IP, reveal and copy a machine's Agent ID from the Edit dialog, test live connectivity with the manual **Ping** button (`GET /status`), wake machines with Wake-on-LAN, and shut them down via the authenticated agent.
 - **Live machine status.** Agents send periodic heartbeats; machines without heartbeats fall back to TCP reachability probes against the agent port.
 - **Native browser and iOS Web Push notifications.** PWA support with Home Screen installation for iOS 16.4+ Safari and Chrome, Android Chrome, and desktop browsers. Uses Node built-in `node:crypto` and `fetch` for RFC 8291/8292/8030 delivery with per-event alert toggles and automatic pruning of expired subscriptions.
+- **Alert notifications.** Discord webhook and Telegram Bot API alerts for power loss, low battery, faults and comms loss, shutdown sequences, and power restoration, with AES-256-GCM encrypted credential storage (`credentials.enc`), environment variable fallbacks, and inline test-alert controls.
 - **Security controls.** Optional password-protected dashboard with 30-day sessions and per-IP login rate limiting, redacted `agentToken` storage in API/SSE responses, bearer token auth on the NUT event hook, and per-client tokens for heartbeats and shutdowns.
 
 ## Architecture
@@ -130,7 +144,7 @@ docker compose pull && docker compose up -d
 
 ## Configuration
 
-Server env vars (see [`deploy/sentinel.env.example`](deploy/sentinel.env.example)): `NUT_HOST`, `NUT_PORT`, `NUT_UPS`, `NUT_USER`, `NUT_PASS`, `PORT`, `HOST`, `DATA_DIR`, `POLL_INTERVAL_MS`, `HEARTBEAT_TIMEOUT_MS`, `SENTINEL_PASSWORD`, `SENTINEL_API_TOKEN`, `COOKIE_SECURE`, `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`, `SELF_SHUTDOWN_CMD`.
+Server env vars (see [`deploy/sentinel.env.example`](deploy/sentinel.env.example)): `NUT_HOST`, `NUT_PORT`, `NUT_UPS`, `NUT_USER`, `NUT_PASS`, `PORT`, `HOST`, `DATA_DIR`, `POLL_INTERVAL_MS`, `HEARTBEAT_TIMEOUT_MS`, `SENTINEL_API_TOKEN`, `COOKIE_SECURE`, `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`, `SELF_SHUTDOWN_CMD`, `SENTINEL_SECRET_KEY`, `DISCORD_WEBHOOK_URL`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`.
 
 Agent env vars (see [`deploy/agent-env.example`](deploy/agent-env.example)): `AGENT_LISTEN`, `AGENT_TOKEN`, `AGENT_SERVER`, `AGENT_ID`, `AGENT_SHUTDOWN_CMD`, `AGENT_HEARTBEAT`, `AGENT_DRY_RUN`.
 

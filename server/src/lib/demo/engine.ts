@@ -2,6 +2,7 @@ import type {
 	ClientStatus,
 	LogEntry,
 	PublicClient,
+	PublicNotificationState,
 	RwVariable,
 	SentinelState,
 	Settings,
@@ -252,6 +253,33 @@ function defaultSettings(): Settings {
 		chargeThresholdPct: 20,
 		runtimeThresholdSec: 300,
 		shutdownSelf: false
+	};
+}
+
+function defaultNotifications(): PublicNotificationState {
+	return {
+		discord: {
+			enabled: false,
+			hasWebhookUrl: false,
+			source: 'none',
+			status: { lastSentAt: null, lastOk: null, lastError: null, lastErrorAt: null }
+		},
+		telegram: {
+			enabled: false,
+			hasBotToken: false,
+			tokenSource: 'none',
+			chatId: '',
+			chatIdSource: 'none',
+			status: { lastSentAt: null, lastOk: null, lastError: null, lastErrorAt: null }
+		},
+		events: {
+			powerLoss: true,
+			lowBattery: true,
+			faults: true,
+			shutdowns: true,
+			powerRestored: true
+		},
+		credentialsUnreadable: false
 	};
 }
 
@@ -562,6 +590,7 @@ export function createDemoEngine(opts: DemoEngineOptions = {}): DemoEngine {
 				nextActionAt: policy.nextActionAt,
 				message: policy.message
 			},
+			notifications: defaultNotifications(),
 			log: logEntries.map((entry) => ({ ...entry }))
 		};
 	}

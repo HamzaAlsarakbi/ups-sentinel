@@ -113,6 +113,31 @@ describe('DemoEngine — initial state & dynamic load', () => {
 			runtimeThresholdSec: 300,
 			shutdownSelf: false
 		});
+
+		expect(state.notifications).toEqual({
+			discord: {
+				enabled: false,
+				hasWebhookUrl: false,
+				source: 'none',
+				status: { lastSentAt: null, lastOk: null, lastError: null, lastErrorAt: null }
+			},
+			telegram: {
+				enabled: false,
+				hasBotToken: false,
+				tokenSource: 'none',
+				chatId: '',
+				chatIdSource: 'none',
+				status: { lastSentAt: null, lastOk: null, lastError: null, lastErrorAt: null }
+			},
+			events: {
+				powerLoss: true,
+				lowBattery: true,
+				faults: true,
+				shutdowns: true,
+				powerRestored: true
+			},
+			credentialsUnreadable: false
+		});
 	});
 
 	it('calculates load dynamically from online clients, drops to 0 on load.off, and restores on load.on', async () => {

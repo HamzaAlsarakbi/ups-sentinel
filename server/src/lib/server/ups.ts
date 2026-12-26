@@ -173,7 +173,7 @@ export function start() {
 	if (authEnabled() && !config.apiToken) {
 		bus.log(
 			'warn',
-			'Dashboard password is set but SENTINEL_API_TOKEN is empty; /api/ups/event is unauthenticated'
+			'Dashboard passkey auth is enabled but SENTINEL_API_TOKEN is empty; /api/ups/event is unauthenticated'
 		);
 	}
 	bus.on?.('policy-changed', publishState);

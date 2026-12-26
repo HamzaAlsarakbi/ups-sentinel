@@ -89,6 +89,21 @@ export interface LogEntry {
 	msg: string;
 }
 
+export interface StoredPasskey {
+	id: string;
+	publicKey: string; // base64url-encoded COSE public key
+	counter: number;
+	transports?: string[];
+	name: string;
+	createdAt: number;
+}
+
+export interface PublicPasskey {
+	id: string;
+	name: string;
+	createdAt: number;
+}
+
 /** The full state object pushed to the browser over SSE. */
 export interface SentinelState {
 	ups: UpsSnapshot | null;

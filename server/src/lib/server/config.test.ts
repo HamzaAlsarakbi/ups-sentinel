@@ -10,6 +10,7 @@ async function loadConfig(env: Record<string, string | undefined>) {
 			k.startsWith('NUT_') ||
 			k.startsWith('SENTINEL_') ||
 			k.startsWith('POLL_') ||
+			k.startsWith('WEBAUTHN_') ||
 			k === 'DATA_DIR' ||
 			k === 'SELF_SHUTDOWN_CMD' ||
 			k === 'HEARTBEAT_TIMEOUT_MS' ||
@@ -34,7 +35,9 @@ describe('config defaults', () => {
 		expect(config.nut.port).toBe(3493);
 		expect(config.nut.ups).toBe('ups');
 		expect(config.pollIntervalMs).toBe(3000);
-		expect(config.uiPassword).toBe('');
+		expect(config.webauthn.rpId).toBe('');
+		expect(config.webauthn.rpName).toBe('UPS Sentinel');
+		expect(config.webauthn.origin).toBe('');
 		expect(config.heartbeatTimeoutMs).toBe(45000);
 		// Secure cookies are OFF by default so login works on a plain-HTTP LAN.
 		expect(config.cookieSecure).toBe(false);
@@ -68,14 +71,16 @@ describe('string parsing', () => {
 			NUT_HOST: '10.0.0.5',
 			NUT_USER: 'monuser',
 			NUT_PASS: 'monpass',
-			SENTINEL_PASSWORD: 'ui-secret',
+			WEBAUTHN_RP_ID: 'ups.example.com',
+			WEBAUTHN_ORIGIN: 'https://ups.example.com',
 			SENTINEL_API_TOKEN: 'hook-token',
 			SELF_SHUTDOWN_CMD: '/sbin/shutdown -h now'
 		});
 		expect(cfg.nut.host).toBe('10.0.0.5');
 		expect(cfg.nut.username).toBe('monuser');
 		expect(cfg.nut.password).toBe('monpass');
-		expect(cfg.uiPassword).toBe('ui-secret');
+		expect(cfg.webauthn.rpId).toBe('ups.example.com');
+		expect(cfg.webauthn.origin).toBe('https://ups.example.com');
 		expect(cfg.apiToken).toBe('hook-token');
 		expect(cfg.selfShutdownCmd).toBe('/sbin/shutdown -h now');
 	});

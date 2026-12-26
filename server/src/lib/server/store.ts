@@ -4,11 +4,12 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { config } from './config';
 import { isValidMac } from './wol';
-import type { Client, PublicClient, Settings } from '$lib/types';
+import type { Client, PublicClient, Settings, StoredPasskey } from '$lib/types';
 
 interface StoreData {
 	clients: Client[];
 	settings: Settings;
+	passkeys: StoredPasskey[];
 }
 
 export class ValidationError extends Error {
@@ -130,7 +131,8 @@ function load(): StoreData {
 		const parsed = JSON.parse(raw) as Partial<StoreData>;
 		cache = {
 			clients: Array.isArray(parsed.clients) ? parsed.clients : [],
-			settings: { ...DEFAULT_SETTINGS, ...(isPlainObject(parsed.settings) ? parsed.settings : {}) }
+			settings: { ...DEFAULT_SETTINGS, ...(isPlainObject(parsed.settings) ? parsed.settings : {}) },
+			passkeys: Array.isArray(parsed.passkeys) ? parsed.passkeys : []
 		};
 	} catch (err) {
 		if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
@@ -141,7 +143,7 @@ function load(): StoreData {
 				/* best-effort backup */
 			}
 		}
-		cache = { clients: [], settings: { ...DEFAULT_SETTINGS } };
+		cache = { clients: [], settings: { ...DEFAULT_SETTINGS }, passkeys: [] };
 	}
 	return cache;
 }
@@ -289,6 +291,42 @@ export async function deleteClient(id: string): Promise<boolean> {
 	const before = data.clients.length;
 	data.clients = data.clients.filter((c) => c.id !== id);
 	if (data.clients.length === before) return false;
+	await persist();
+	return true;
+}
+
+export function getPasskeys(): StoredPasskey[] {
+	return load().passkeys.map((p) => ({ ...p }));
+}
+
+export function getPasskey(id: string): StoredPasskey | undefined {
+	const p = load().passkeys.find((x) => x.id === id);
+	return p ? { ...p } : undefined;
+}
+
+export async function addPasskey(pk: StoredPasskey): Promise<StoredPasskey> {
+	const data = load();
+	const next: StoredPasskey = { ...pk };
+	data.passkeys = data.passkeys.filter((x) => x.id !== next.id);
+	data.passkeys.push(next);
+	await persist();
+	return { ...next };
+}
+
+export async function updatePasskeyCounter(id: string, counter: number): Promise<boolean> {
+	const data = load();
+	const found = data.passkeys.find((x) => x.id === id);
+	if (!found) return false;
+	found.counter = counter;
+	await persist();
+	return true;
+}
+
+export async function deletePasskey(id: string): Promise<boolean> {
+	const data = load();
+	const before = data.passkeys.length;
+	data.passkeys = data.passkeys.filter((x) => x.id !== id);
+	if (data.passkeys.length === before) return false;
 	await persist();
 	return true;
 }

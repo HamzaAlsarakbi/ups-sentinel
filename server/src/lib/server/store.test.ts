@@ -308,3 +308,30 @@ describe('validation and sanitization', () => {
 		expect(fs.existsSync(path.join(tmpDir, 'sentinel.json'))).toBe(true);
 	});
 });
+
+describe('passkeys CRUD', () => {
+	it('adds, reads, updates counter, and deletes passkeys', async () => {
+		const { addPasskey, getPasskey, getPasskeys, updatePasskeyCounter, deletePasskey } =
+			await freshStore();
+		const pk = await addPasskey({
+			id: 'cred-1',
+			publicKey: 'abc123',
+			counter: 0,
+			transports: ['internal'],
+			name: 'Touch ID',
+			createdAt: 1700000000000
+		});
+		expect(pk.id).toBe('cred-1');
+		expect(getPasskeys()).toHaveLength(1);
+		expect(getPasskey('cred-1')?.name).toBe('Touch ID');
+		expect(getPasskey('missing')).toBeUndefined();
+
+		expect(await updatePasskeyCounter('cred-1', 5)).toBe(true);
+		expect(getPasskey('cred-1')?.counter).toBe(5);
+		expect(await updatePasskeyCounter('missing', 1)).toBe(false);
+
+		expect(await deletePasskey('cred-1')).toBe(true);
+		expect(getPasskeys()).toHaveLength(0);
+		expect(await deletePasskey('cred-1')).toBe(false);
+	});
+});

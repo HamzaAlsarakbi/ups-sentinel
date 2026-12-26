@@ -1,74 +1,73 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, fireEvent, screen, waitFor } from '@testing-library/svelte';
+
+const webauthnMock = vi.hoisted(() => ({
+	startAuthentication: vi.fn(),
+	startRegistration: vi.fn()
+}));
+
+vi.mock('@simplewebauthn/browser', () => ({
+	startAuthentication: (...args: unknown[]) => webauthnMock.startAuthentication(...args),
+	startRegistration: (...args: unknown[]) => webauthnMock.startRegistration(...args)
+}));
+
 import LoginPage from './+page.svelte';
 
 function stubLocation(search = '') {
 	const loc = {
-		href: `http://localhost/login${search}`,
+		href: `https://golem.local/login${search}`,
 		pathname: '/login',
+		hostname: 'golem.local',
 		search
 	};
 	vi.stubGlobal('location', loc);
 	return loc;
 }
 
+function jsonResp(body: unknown, status = 200) {
+	return new Response(JSON.stringify(body), {
+		status,
+		headers: { 'content-type': 'application/json' }
+	});
+}
+
 beforeEach(() => {
 	vi.clearAllMocks();
+	vi.stubGlobal('isSecureContext', true);
+	vi.stubGlobal('PublicKeyCredential', function () {});
 });
 
 afterEach(() => {
 	vi.unstubAllGlobals();
 });
 
-describe('login/+page.svelte', () => {
-	it('renders password input and Sign in button, POSTs credentials, and prevents duplicate in-flight submits', async () => {
-		const loc = stubLocation('');
-		let resolveFetch!: (v: Response) => void;
-		const fetchMock = vi.fn(
-			() =>
-				new Promise<Response>((resolve) => {
-					resolveFetch = resolve;
-				})
-		);
-		vi.stubGlobal('fetch', fetchMock);
-
-		render(LoginPage);
-		const input = screen.getByLabelText('Password') as HTMLInputElement;
-		const btn = screen.getByRole('button', { name: 'Sign in' });
-		expect(input).toHaveAttribute('type', 'password');
-
-		await fireEvent.input(input, { target: { value: 's3cr3t' } });
-		const form = btn.closest('form')!;
-		await fireEvent.submit(form);
-
-		expect(btn).toBeDisabled();
-		expect(btn).toHaveTextContent('Signing in…');
-
-		// Duplicate submit while in-flight is ignored.
-		await fireEvent.submit(form);
-		expect(fetchMock).toHaveBeenCalledTimes(1);
-		expect(fetchMock).toHaveBeenCalledWith('/api/auth/login', {
-			method: 'POST',
-			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify({ password: 's3cr3t' })
+describe('login/+page.svelte (passkey vault)', () => {
+	it('renders passwordless Sign in with passkey button when passkeys exist and signs in', async () => {
+		const loc = stubLocation('?redirect=%2Ficons');
+		const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+			const url = String(input);
+			if (url === '/api/auth/status') {
+				return jsonResp({ authEnabled: true, authed: false, passkeyCount: 1, passkeys: [] });
+			}
+			if (url === '/api/auth/passkey/login/options') {
+				return jsonResp({ challengeId: 'c1', options: { challenge: 'abc' } });
+			}
+			if (url === '/api/auth/passkey/login/verify') {
+				return jsonResp({ ok: true });
+			}
+			return jsonResp({}, 404);
 		});
+		vi.stubGlobal('fetch', fetchMock);
+		webauthnMock.startAuthentication.mockResolvedValue({ id: 'pk-1' });
 
-		resolveFetch(new Response(JSON.stringify({ ok: true }), { status: 200 }));
-		await waitFor(() => expect(loc.href).toBe('/'));
-	});
+		const { container } = render(LoginPage);
+		expect(container.querySelector('input[type="password"]')).toBeNull();
 
-	it('navigates to safe ?redirect= path on 200', async () => {
-		const loc = stubLocation('?redirect=%2Fclients');
-		vi.stubGlobal(
-			'fetch',
-			vi.fn().mockResolvedValue(new Response(JSON.stringify({ ok: true }), { status: 200 }))
-		);
+		const btn = await screen.findByRole('button', { name: 'Sign in with passkey' });
+		await fireEvent.click(btn);
 
-		render(LoginPage);
-		await fireEvent.input(screen.getByLabelText('Password'), { target: { value: 'pw' } });
-		await fireEvent.submit(screen.getByRole('button', { name: 'Sign in' }).closest('form')!);
-
-		await waitFor(() => expect(loc.href).toBe('/clients'));
+		await waitFor(() => expect(webauthnMock.startAuthentication).toHaveBeenCalledOnce());
+		await waitFor(() => expect(loc.href).toBe('/icons'), { timeout: 1500 });
 	});
 
 	it.each(['//evil.com', 'https://evil.com'])(
@@ -77,43 +76,71 @@ describe('login/+page.svelte', () => {
 			const loc = stubLocation(`?redirect=${encodeURIComponent(unsafe)}`);
 			vi.stubGlobal(
 				'fetch',
-				vi.fn().mockResolvedValue(new Response(JSON.stringify({ ok: true }), { status: 200 }))
+				vi.fn(async (input: RequestInfo | URL) => {
+					const url = String(input);
+					if (url === '/api/auth/status') {
+						return jsonResp({ authEnabled: true, authed: false, passkeyCount: 1, passkeys: [] });
+					}
+					if (url === '/api/auth/passkey/login/options') {
+						return jsonResp({ challengeId: 'c1', options: { challenge: 'abc' } });
+					}
+					return jsonResp({ ok: true });
+				})
 			);
+			webauthnMock.startAuthentication.mockResolvedValue({ id: 'pk-1' });
 
 			render(LoginPage);
-			await fireEvent.submit(screen.getByRole('button', { name: 'Sign in' }).closest('form')!);
+			const btn = await screen.findByRole('button', { name: 'Sign in with passkey' });
+			await fireEvent.click(btn);
 
-			await waitFor(() => expect(loc.href).toBe('/'));
+			await waitFor(() => expect(loc.href).toBe('/'), { timeout: 1500 });
 		}
 	);
 
-	it.each([
-		{ status: 401, expected: 'Incorrect password' },
-		{ status: 429, expected: 'Too many failed attempts. Wait a minute and try again.' },
-		{ status: 500, expected: 'Sign in failed (HTTP 500)' }
-	])('shows error message for HTTP $status and re-enables submit', async ({ status, expected }) => {
+	it('shows Register passkey when zero passkeys exist and handles insecure context gracefully', async () => {
 		stubLocation('');
-		vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('', { status })));
+		vi.stubGlobal('isSecureContext', false);
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async () =>
+				jsonResp({ authEnabled: false, authed: true, passkeyCount: 0, passkeys: [] })
+			)
+		);
 
 		render(LoginPage);
-		const btn = screen.getByRole('button', { name: 'Sign in' });
-		await fireEvent.submit(btn.closest('form')!);
-
-		await waitFor(() => expect(screen.getByText(expected)).toBeInTheDocument());
-		expect(btn).toBeEnabled();
-		expect(btn).toHaveTextContent('Sign in');
-	});
-
-	it('shows network error when fetch throws and re-enables submit', async () => {
-		stubLocation('');
-		vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('offline')));
-
-		render(LoginPage);
-		const btn = screen.getByRole('button', { name: 'Sign in' });
-		await fireEvent.submit(btn.closest('form')!);
+		const btn = await screen.findByRole('button', { name: 'Register passkey' });
+		await fireEvent.click(btn);
 
 		await waitFor(() =>
-			expect(screen.getByText('Network error. Could not reach the server.')).toBeInTheDocument()
+			expect(screen.getByRole('alert')).toHaveTextContent(
+				'WebAuthn passkeys require a secure context'
+			)
+		);
+	});
+
+	it('shows error alert when passkey verification fails', async () => {
+		stubLocation('');
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async (input: RequestInfo | URL) => {
+				const url = String(input);
+				if (url === '/api/auth/status') {
+					return jsonResp({ authEnabled: true, authed: false, passkeyCount: 1, passkeys: [] });
+				}
+				if (url === '/api/auth/passkey/login/options') {
+					return jsonResp({ challengeId: 'c1', options: { challenge: 'abc' } });
+				}
+				return jsonResp({ message: 'failed' }, 401);
+			})
+		);
+		webauthnMock.startAuthentication.mockResolvedValue({ id: 'pk-1' });
+
+		render(LoginPage);
+		const btn = await screen.findByRole('button', { name: 'Sign in with passkey' });
+		await fireEvent.click(btn);
+
+		await waitFor(() =>
+			expect(screen.getByRole('alert')).toHaveTextContent('Passkey verification failed')
 		);
 		expect(btn).toBeEnabled();
 	});

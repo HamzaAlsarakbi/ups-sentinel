@@ -1,46 +1,85 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import type { SentinelState, PublicClient } from '$lib/types';
-	import {
-		type ClientForm,
-		buildClientPayload,
-		clientBadge,
-		copyToClipboard,
-		deriveUpsBadge,
-		fmtRuntime,
-		fmtTime,
-		formatEstimatedWatts,
-		formatPingMessage
-	} from '$lib/ui';
+	import { resolve } from '$app/paths';
+	import type { PublicClient, SentinelState } from '$lib/types';
+	import { buildClientPayload, type ClientForm } from '$lib/ui';
+	import { clampNonNegativeInt, deriveClientStatus, filterUserRwVariables } from '$lib/ui/format';
+	import { APP_LOGOS, getStoredLogo, type AppLogoConcept } from '$lib/ui/icons';
+	import AppLogo from '$lib/components/AppLogo.svelte';
+	import Icon from '$lib/components/Icon.svelte';
+	import UpsHero from '$lib/components/UpsHero.svelte';
+	import ConfirmDialog, { type ConfirmRequest } from '$lib/components/ConfirmDialog.svelte';
+	import ClientDialog from '$lib/components/ClientDialog.svelte';
 
 	let { data }: { data: { authEnabled: boolean; authed: boolean } } = $props();
 
+	const NBSP = '\u00a0';
+
+	interface ToastItem {
+		id: number;
+		message: string;
+		kind: 'ok' | 'warn' | 'error';
+	}
+
 	let appState = $state<SentinelState | null>(null);
 	let connected = $state(false);
-	let busy: Record<string, boolean> = $state({});
+	let busy = $state<Record<string, boolean>>({});
+	let rwEdits = $state<Record<string, string>>({});
+	let pingMsg = $state<Record<string, { ok: boolean; text: string }>>({});
+	let wolFlashing = $state<Record<string, boolean>>({});
+	let editingClient = $state<ClientForm | null>(null);
+	let clientSaveError = $state<string | null>(null);
+	let confirmReq = $state<ConfirmRequest | null>(null);
+	let toasts = $state<ToastItem[]>([]);
+	let activeLogo = $state<AppLogoConcept>(APP_LOGOS[0]);
+	let nextToastId = 1;
 
 	const ups = $derived(appState?.ups ?? null);
 	const caps = $derived(appState?.capabilities ?? null);
+	const sortedClients = $derived(
+		[...(appState?.clients ?? [])].sort((a, b) => a.shutdownOrder - b.shutdownOrder)
+	);
+	const railClients = $derived(sortedClients.filter((c) => c.enabled));
+	const userRwVars = $derived(caps ? filterUserRwVariables(caps.rw) : []);
+	const railLive = $derived(!!ups?.onBattery || !!appState?.policy.triggered);
 
 	function hasCmd(c: string): boolean {
 		return !!caps?.commands.includes(c);
 	}
 
-	function redirectToLogin() {
-		location.href = `/login?redirect=${encodeURIComponent(location.pathname)}`;
+	function pushToast(message: string, kind: 'ok' | 'warn' | 'error' = 'ok') {
+		const id = nextToastId++;
+		toasts = [...toasts, { id, message, kind }];
+		setTimeout(() => {
+			toasts = toasts.filter((t) => t.id !== id);
+		}, 4200);
 	}
 
-	// ---------- data feed ----------
+	function dismissToast(id: number) {
+		toasts = toasts.filter((t) => t.id !== id);
+	}
+
 	onMount(() => {
-		void refresh().catch(() => {});
+		activeLogo = getStoredLogo();
+
+		fetch('/api/state')
+			.then((r) => (r.ok ? r.json() : null))
+			.then((s) => {
+				if (s) appState = s;
+			})
+			.catch(() => {});
 
 		const es = new EventSource('/api/stream');
 		es.addEventListener('state', (e) => {
 			appState = JSON.parse((e as MessageEvent).data);
 			connected = true;
 		});
-		es.onerror = () => (connected = false);
-		es.onopen = () => (connected = true);
+		es.onerror = () => {
+			connected = false;
+		};
+		es.onopen = () => {
+			connected = true;
+		};
 		return () => es.close();
 	});
 
@@ -50,10 +89,6 @@
 			headers: body ? { 'content-type': 'application/json' } : undefined,
 			body: body ? JSON.stringify(body) : undefined
 		});
-		if (res.status === 401) {
-			redirectToLogin();
-			throw new Error('Session expired');
-		}
 		if (!res.ok) {
 			const err = await res.json().catch(() => ({ message: res.statusText }));
 			throw new Error(err.message || err.error || `HTTP ${res.status}`);
@@ -61,57 +96,100 @@
 		return res.json().catch(() => ({}));
 	}
 
-	async function withBusy(key: string, fn: () => Promise<unknown>) {
+	async function withBusy(key: string, fn: () => Promise<unknown>): Promise<boolean> {
 		busy = { ...busy, [key]: true };
 		try {
 			await fn();
+			return true;
 		} catch (err) {
-			alert((err as Error).message);
+			pushToast((err as Error).message || 'Request failed', 'error');
+			return false;
 		} finally {
 			busy = { ...busy, [key]: false };
 		}
 	}
 
-	// ---------- UPS controls ----------
-	function runCmd(command: string, confirmMsg?: string) {
-		if (confirmMsg && !confirm(confirmMsg)) return;
-		withBusy('cmd:' + command, () => api('/api/ups/control', 'POST', { command }));
+	async function refresh() {
+		const res = await fetch('/api/state');
+		if (res.ok) appState = await res.json();
 	}
 
-	let rwEdits: Record<string, string> = $state({});
+	// ---------- UPS commands ----------
+	function executeCmd(command: string) {
+		withBusy('cmd:' + command, async () => {
+			await api('/api/ups/control', 'POST', { command });
+			pushToast(`Command sent: ${command}`, command === 'load.off' ? 'warn' : 'ok');
+		});
+	}
+
+	function runCmd(command: string) {
+		if (command === 'load.off') {
+			const modelLabel = [ups?.mfr, ups?.model].filter(Boolean).join(' ') || 'this UPS';
+			confirmReq = {
+				title: 'Cut UPS load power?',
+				message: `This issues load.off to ${modelLabel} and drops output power immediately.`,
+				callout:
+					'Single load bank warning: every connected machine, network device, and this host will lose power without a graceful shutdown.',
+				confirmLabel: 'Cut power now',
+				onConfirm: () => executeCmd(command)
+			};
+			return;
+		}
+		if (command === 'test.battery.start.deep') {
+			confirmReq = {
+				title: 'Start deep battery self-test?',
+				message: 'A deep self-test discharges the battery to calibrate runtime.',
+				callout: 'Available backup runtime is reduced until the battery recharges.',
+				confirmLabel: 'Start deep test',
+				onConfirm: () => executeCmd(command)
+			};
+			return;
+		}
+		executeCmd(command);
+	}
+
 	function saveRw(name: string) {
 		const value = rwEdits[name];
-		if (value === undefined || value === '') return;
+		if (value === undefined || value.trim() === '') return;
 		withBusy('rw:' + name, async () => {
 			await api('/api/ups/control', 'POST', { variable: name, value });
 			const next = { ...rwEdits };
 			delete next[name];
 			rwEdits = next;
+			pushToast(`Saved ${name} = ${value}`, 'ok');
 		});
 	}
 
-	// ---------- settings ----------
+	// ---------- Settings ----------
 	function patchSettings(patch: Record<string, unknown>) {
-		withBusy('settings', () => api('/api/settings', 'PATCH', patch));
+		withBusy('settings', async () => {
+			await api('/api/settings', 'PATCH', patch);
+			pushToast('Auto-shutdown policy updated', 'ok');
+		});
 	}
 
-	// ---------- clients ----------
-	let dialog: HTMLDialogElement | undefined = $state();
-	let editing: ClientForm | null = $state(null);
-	// The agent id is masked by default and revealed/copied on demand.
-	let showAgentId = $state(false);
-	let copiedId = $state(false);
+	function handleNumericSetting(
+		key: 'onBatteryGraceSec' | 'chargeThresholdPct' | 'runtimeThresholdSec',
+		inputEl: HTMLInputElement
+	) {
+		const fallback = appState?.settings[key] ?? 0;
+		const clamped = clampNonNegativeInt(inputEl.value, fallback);
+		const value = key === 'chargeThresholdPct' ? Math.min(100, clamped) : clamped;
+		inputEl.value = String(value);
+		if (value !== fallback) {
+			patchSettings({ [key]: value });
+		}
+	}
 
+	// ---------- Clients ----------
 	function newClient() {
-		showAgentId = false;
-		copiedId = false;
-		editing = {
+		clientSaveError = null;
+		editingClient = {
 			name: '',
 			mac: '',
 			ip: '',
 			agentPort: 8765,
 			agentToken: '',
-			hasAgentToken: false,
 			broadcastAddr: '255.255.255.255',
 			wolPort: 9,
 			shutdownOrder: 100,
@@ -120,77 +198,91 @@
 			os: 'linux',
 			notes: ''
 		};
-		dialog?.showModal();
 	}
 
 	function editClient(c: PublicClient) {
-		showAgentId = false;
-		copiedId = false;
-		editing = { ...c, agentToken: '' };
-		dialog?.showModal();
+		clientSaveError = null;
+		editingClient = { ...c, agentToken: '' };
 	}
 
-	async function copyAgentId() {
-		if (!editing?.id) return;
-		if (await copyToClipboard(editing.id)) {
-			copiedId = true;
-			setTimeout(() => (copiedId = false), 1500);
+	async function saveClient(draft: ClientForm) {
+		clientSaveError = null;
+		const payload = buildClientPayload(draft);
+		busy = { ...busy, saveClient: true };
+		try {
+			if (draft.id) {
+				await api(`/api/clients/${draft.id}`, 'PATCH', payload);
+				pushToast(`Updated ${draft.name}`, 'ok');
+			} else {
+				await api('/api/clients', 'POST', payload);
+				pushToast(`Added ${draft.name}`, 'ok');
+			}
+			editingClient = null;
+			await refresh();
+		} catch (err) {
+			// Surface save failures inline inside the modal because <dialog> sits
+			// in the top layer above .toast-stack and makes the background inert.
+			clientSaveError = (err as Error).message || 'Failed to save machine';
+		} finally {
+			busy = { ...busy, saveClient: false };
 		}
 	}
 
-	async function saveClient() {
-		if (!editing) return;
-		const id = editing.id;
-		const payload = buildClientPayload(editing);
-		await withBusy('saveClient', async () => {
-			if (id) await api(`/api/clients/${id}`, 'PATCH', payload);
-			else await api('/api/clients', 'POST', payload);
-			dialog?.close();
-			editing = null;
-			await refresh();
-		});
-	}
-
 	function removeClient(c: PublicClient) {
-		if (!confirm(`Delete client "${c.name}"?`)) return;
-		withBusy('del:' + c.id, async () => {
-			await api(`/api/clients/${c.id}`, 'DELETE');
-			await refresh();
-		});
+		confirmReq = {
+			title: `Delete \u201c${c.name}\u201d?`,
+			message: `Remove ${c.name} from UPS Sentinel. Its agent credentials and shutdown order entry will be deleted.`,
+			confirmLabel: 'Delete machine',
+			onConfirm: () => {
+				withBusy('del:' + c.id, async () => {
+					await api(`/api/clients/${c.id}`, 'DELETE');
+					pushToast(`Deleted ${c.name}`, 'ok');
+					await refresh();
+				});
+			}
+		};
 	}
 
 	function wake(c: PublicClient) {
-		withBusy('wake:' + c.id, () => api(`/api/clients/${c.id}/wake`, 'POST'));
+		withBusy('wake:' + c.id, async () => {
+			await api(`/api/clients/${c.id}/wake`, 'POST');
+			pushToast(`Wake-on-LAN packet sent to ${c.name}`, 'ok');
+			wolFlashing = { ...wolFlashing, [c.id]: true };
+			setTimeout(() => {
+				wolFlashing = { ...wolFlashing, [c.id]: false };
+			}, 750);
+		});
 	}
 
-	// Last manual ping result per client, shown inline next to the machine.
-	let pingMsg: Record<string, { ok: boolean; text: string }> = $state({});
-
 	function pingClient(c: PublicClient) {
+		if (!c.ip.trim()) return;
 		withBusy('ping:' + c.id, async () => {
 			const r = await api(`/api/clients/${c.id}/ping`, 'POST');
 			pingMsg = {
 				...pingMsg,
-				[c.id]: formatPingMessage(r)
+				[c.id]: r.ok
+					? {
+							ok: true,
+							text: `${r.latencyMs}${NBSP}ms${r.version ? ` · agent ${r.version}` : ''}`
+						}
+					: { ok: false, text: `unreachable · ${r.error ?? 'no response'}` }
 			};
-			// Pull fresh state so the health badge reflects the new reachability.
 			await refresh();
 		});
 	}
 
 	function shutdownClient(c: PublicClient) {
-		if (!confirm(`Send shutdown to "${c.name}"?`)) return;
-		withBusy('off:' + c.id, () => api(`/api/clients/${c.id}/shutdown`, 'POST'));
-	}
-
-	async function refresh() {
-		const res = await fetch('/api/state');
-		if (res.status === 401) {
-			redirectToLogin();
-			return;
-		}
-		if (!res.ok) throw new Error(`HTTP ${res.status}`);
-		appState = await res.json();
+		confirmReq = {
+			title: `Shut down \u201c${c.name}\u201d?`,
+			message: `Send an immediate graceful shutdown command to ${c.name} (${c.ip || c.mac}).`,
+			confirmLabel: 'Shut down machine',
+			onConfirm: () => {
+				withBusy('off:' + c.id, async () => {
+					await api(`/api/clients/${c.id}/shutdown`, 'POST');
+					pushToast(`Shutdown signal sent to ${c.name}`, 'warn');
+				});
+			}
+		};
 	}
 
 	async function logout() {
@@ -198,413 +290,696 @@
 		location.href = '/login';
 	}
 
-	// ---------- formatting ----------
-	const upsBadge = $derived(deriveUpsBadge(ups));
-	const estimatedWatts = $derived(
-		formatEstimatedWatts(ups?.load ?? null, ups?.realpowerNominal ?? null)
-	);
+	function fmtTime(ts: number | null): string {
+		if (!ts) return '—';
+		return new Date(ts).toLocaleTimeString([], { hour12: false });
+	}
 </script>
 
-<div class="wrap">
-	<header class="topbar">
-		<h1>
-			🔋 UPS Sentinel
-			<span class="badge {upsBadge.cls}"><span class="dot"></span>{upsBadge.text}</span>
-		</h1>
-		<div class="row">
-			<span class="badge {connected ? 'ok' : 'muted'}">
-				<span class="dot"></span>{connected ? 'live' : 'reconnecting'}
+<main class="wrap">
+	<header class="topbar spring-in" style="--stagger: 0">
+		<a class="brand" href={resolve('/')}>
+			<span class="brand-mark-slot"><AppLogo id={activeLogo.id} /></span>
+			<div class="brand-copy">
+				<h1>UPS Sentinel</h1>
+				<span class="brand-sub"><bdi>{ups?.model || 'NUT telemetry console'}</bdi></span>
+			</div>
+		</a>
+
+		<nav class="nav-pills" aria-label="Primary pages">
+			<a class="nav-pill active" href={resolve('/')}>Console</a>
+			<a class="nav-pill" href={resolve('/icons')}>Icons gallery</a>
+			<a class="nav-pill" href={resolve('/login')}>Passkey</a>
+		</nav>
+
+		<div class="topbar-right">
+			<span class="badge {connected ? 'mains' : 'neutral'}">
+				<span class="beacon"></span>
+				<span>{connected ? 'Live' : 'Reconnecting…'}</span>
 			</span>
 			{#if data.authEnabled}
-				<button class="sm" onclick={logout}>Log out</button>
+				<button type="button" class="sm ghost" onclick={logout}>Log out</button>
 			{/if}
 		</div>
 	</header>
 
-	<div class="grid">
-		<!-- UPS status -->
-		<div class="card">
-			<h2>UPS Status</h2>
-			<div class="big-status">
-				{ups?.charge ?? '—'}<span class="muted" style="font-size:1rem">%</span>
-			</div>
-			<div class="metric-row">
-				<span class="label">Runtime left</span><span>{fmtRuntime(ups?.runtime ?? null)}</span>
-			</div>
-			<div class="metric-row">
-				<span class="label">Load</span><span>
-					{ups?.load ?? '—'}% {#if estimatedWatts !== null && ups?.realpowerNominal}<span
-							class="muted"
-						>
-							(~{estimatedWatts}W of {ups.realpowerNominal}W)
-						</span>{/if}
+	<UpsHero
+		{appState}
+		{connected}
+		muteBusy={!!busy['cmd:beeper.mute']}
+		onMute={() => runCmd('beeper.mute')}
+	/>
+
+	<!-- Client Fleet & Shutdown Rail -->
+	<section class="section spring-in" style="--stagger: 2" aria-labelledby="fleet-heading">
+		<div class="section-header">
+			<div class="section-title-wrap">
+				<h2 id="fleet-heading">Client fleet &amp; shutdown rail</h2>
+				<span class="section-meta">
+					{#if appState}
+						{sortedClients.length}
+						{sortedClients.length === 1 ? 'machine' : 'machines'} · {railClients.length} in shutdown rail
+					{:else}
+						Loading…
+					{/if}
 				</span>
 			</div>
-			<div class="metric-row">
-				<span class="label">Input</span><span>{ups?.inputVoltage ?? '—'} V</span>
-			</div>
-			<div class="metric-row">
-				<span class="label">Output</span><span>{ups?.outputVoltage ?? '—'} V</span>
-			</div>
-			<div class="metric-row">
-				<span class="label">Battery</span><span>{ups?.batteryVoltage ?? '—'} V</span>
-			</div>
-			<div class="metric-row">
-				<span class="label">Beeper</span><span>{ups?.beeper ?? '—'}</span>
-			</div>
-			<div class="metric-row">
-				<span class="label">Self-test</span><span>{ups?.testResult ?? '—'}</span>
-			</div>
-			<div class="metric-row"><span class="label">Model</span><span>{ups?.model ?? '—'}</span></div>
-			<p class="hint">
-				Updated {fmtTime(ups?.updatedAt ?? null)}{#if ups?.error}
-					· {ups.error}{/if}
-			</p>
+			<button type="button" class="primary sm" onclick={newClient}>
+				<Icon name="plus" />
+				Add machine
+			</button>
 		</div>
 
-		<!-- UPS controls -->
-		<div class="card">
-			<h2>UPS Controls</h2>
-			{#if !caps}
-				<p class="muted">Reading capabilities…</p>
-			{:else}
-				<p class="hint" style="margin-top:0">Beeper</p>
-				<div class="btn-group">
-					<button
-						class="sm"
-						disabled={!hasCmd('beeper.mute') || busy['cmd:beeper.mute']}
-						onclick={() => runCmd('beeper.mute')}
+		{#if railClients.length > 0}
+			<div class="rail-pipeline" aria-label="Ordered shutdown sequence">
+				{#each railClients as c, idx (c.id)}
+					<div
+						class="rail-pipe-node"
+						class:armed={!!ups?.onBattery && !appState?.policy.triggered}
+						class:firing={!!appState?.policy.triggered}
+						style="--node-i: {idx}"
 					>
-						Mute
-					</button>
-					<button
-						class="sm"
-						disabled={!hasCmd('beeper.disable') || busy['cmd:beeper.disable']}
-						onclick={() => runCmd('beeper.disable')}
-					>
-						Disable
-					</button>
-					<button
-						class="sm"
-						disabled={!hasCmd('beeper.enable') || busy['cmd:beeper.enable']}
-						onclick={() => runCmd('beeper.enable')}
-					>
-						Enable
-					</button>
-				</div>
-
-				<p class="hint">Battery self-test</p>
-				<div class="btn-group">
-					<button
-						class="sm"
-						disabled={!hasCmd('test.battery.start.quick') || busy['cmd:test.battery.start.quick']}
-						onclick={() => runCmd('test.battery.start.quick')}
-					>
-						Quick test
-					</button>
-					<button
-						class="sm"
-						disabled={!hasCmd('test.battery.start.deep') || busy['cmd:test.battery.start.deep']}
-						onclick={() =>
-							runCmd(
-								'test.battery.start.deep',
-								'Run a DEEP battery test? This drains the battery.'
-							)}
-					>
-						Deep test
-					</button>
-					<button
-						class="sm"
-						disabled={!hasCmd('test.battery.stop') || busy['cmd:test.battery.stop']}
-						onclick={() => runCmd('test.battery.stop')}
-					>
-						Stop test
-					</button>
-				</div>
-
-				{#if hasCmd('load.off') || hasCmd('load.on')}
-					<p class="hint">Load (⚠ affects everything plugged into the UPS)</p>
-					<div class="btn-group">
-						<button
-							class="sm danger"
-							disabled={!hasCmd('load.off') || busy['cmd:load.off']}
-							onclick={() =>
-								runCmd('load.off', '⚠ This cuts power to EVERYTHING on the UPS. Continue?')}
-						>
-							Load OFF
-						</button>
-						<button
-							class="sm"
-							disabled={!hasCmd('load.on') || busy['cmd:load.on']}
-							onclick={() => runCmd('load.on')}
-						>
-							Load ON
-						</button>
+						<span class="rail-pipe-order">#{c.shutdownOrder}</span>
+						<span class="rail-pipe-name"><bdi>{c.name}</bdi></span>
 					</div>
-				{/if}
+					{#if idx < railClients.length - 1}
+						<div class="rail-pipe-link">
+							<span class="rail-pipe-wire" class:live={railLive}></span>
+							<span class="rail-pipe-delay">+{c.shutdownDelaySec}{NBSP}s</span>
+						</div>
+					{/if}
+				{/each}
+			</div>
+		{/if}
 
-				{#if caps.rw.length}
-					<p class="hint">Settable values</p>
-					{#each caps.rw as v (v.name)}
-						{#if !v.name.startsWith('driver.')}
-							<label class="field">
-								<span>
-									{v.name}{#if v.description}
-										— {v.description}{/if}
-								</span>
-								<div class="row">
-									<input
-										value={rwEdits[v.name] ?? ups?.vars[v.name] ?? v.value}
-										oninput={(e) => (rwEdits[v.name] = (e.target as HTMLInputElement).value)}
-									/>
-									<button class="sm" disabled={busy['rw:' + v.name]} onclick={() => saveRw(v.name)}>
-										Set
-									</button>
-								</div>
-							</label>
+		<!-- Desktop Table -->
+		<div class="panel flush fleet-table-card">
+			<div class="fleet-table-wrap">
+				<table class="fleet-table">
+					<thead>
+						<tr>
+							<th>Order</th>
+							<th>Machine</th>
+							<th>Health</th>
+							<th>Network</th>
+							<th>Last seen</th>
+							<th style="text-align: end">Actions</th>
+						</tr>
+					</thead>
+					<tbody>
+						{#if !appState}
+							<tr>
+								<td colspan="6"><div class="skeleton" style="height: 28px"></div></td>
+							</tr>
+						{:else if sortedClients.length === 0}
+							<tr>
+								<td colspan="6">
+									<div class="empty-state">
+										<p>No client machines registered yet.</p>
+										<button type="button" class="primary sm" onclick={newClient}>
+											Add your first machine
+										</button>
+									</div>
+								</td>
+							</tr>
+						{:else}
+							{#each sortedClients as c, idx (c.id)}
+								{@const health = deriveClientStatus(c)}
+								{@const ping = pingMsg[c.id]}
+								{@const pingBusy = !!busy['ping:' + c.id]}
+								{@const noIp = !c.ip.trim()}
+								<tr class="row-spring" class:wol-flash={!!wolFlashing[c.id]} style="--row-i: {idx}">
+									<td>
+										{#if c.enabled}
+											<span class="rail-pill">
+												#{c.shutdownOrder}
+												<span class="delay">+{c.shutdownDelaySec}{NBSP}s</span>
+											</span>
+										{:else}
+											<span class="rail-pill excluded">Excluded</span>
+										{/if}
+									</td>
+									<td class="client-name-cell">
+										<div class="client-name-row">
+											<span class="client-name" title={c.name}><bdi>{c.name}</bdi></span>
+											{#if c.os}<span class="os-tag">{c.os}</span>{/if}
+										</div>
+										{#if c.notes}
+											<div class="client-notes" title={c.notes}><bdi>{c.notes}</bdi></div>
+										{/if}
+									</td>
+									<td>
+										<div class="health-stack">
+											<span class="badge {health.tone}">
+												<span class="beacon"></span>{health.label}
+											</span>
+											<span class="health-source">{health.source}</span>
+											{#if pingBusy}
+												<span class="pinging-sonar"><span class="beacon"></span>Pinging…</span>
+											{:else if ping}
+												<span class="ping-inline {ping.ok ? 'ok' : 'bad'}">
+													<Icon name={ping.ok ? 'check' : 'close'} />
+													{ping.text}
+												</span>
+											{/if}
+										</div>
+									</td>
+									<td>
+										<div class="net-stack">
+											<span><bdi>{c.ip || '—'}</bdi></span>
+											<span class="net-mac">{c.mac}</span>
+										</div>
+									</td>
+									<td class="time-cell">{fmtTime(c.status.lastHeartbeat)}</td>
+									<td>
+										<div class="actions-cluster">
+											<button
+												type="button"
+												class="sm ghost"
+												disabled={noIp || pingBusy}
+												title={noIp ? 'Add an IP address to ping' : 'Ping reachability'}
+												onclick={() => pingClient(c)}
+											>
+												<Icon name="ping-radar" />
+												{pingBusy ? 'Pinging…' : 'Ping'}
+											</button>
+											<button
+												type="button"
+												class="sm ghost"
+												disabled={!!busy['wake:' + c.id]}
+												onclick={() => wake(c)}
+											>
+												<Icon name="wake-wol" />
+												Wake
+											</button>
+											<button type="button" class="sm ghost" onclick={() => editClient(c)}>
+												Edit
+											</button>
+											<span class="actions-divider" aria-hidden="true"></span>
+											<button
+												type="button"
+												class="sm danger"
+												disabled={!!busy['off:' + c.id]}
+												onclick={() => shutdownClient(c)}
+											>
+												Shutdown
+											</button>
+											<button
+												type="button"
+												class="sm ghost icon-only"
+												disabled={!!busy['del:' + c.id]}
+												aria-label={`Delete ${c.name}`}
+												title="Delete machine"
+												onclick={() => removeClient(c)}
+											>
+												<Icon name="trash-delete" />
+											</button>
+										</div>
+									</td>
+								</tr>
+							{/each}
 						{/if}
-					{/each}
-				{/if}
-			{/if}
+					</tbody>
+				</table>
+			</div>
 		</div>
 
-		<!-- Auto-shutdown policy -->
-		<div class="card">
-			<h2>Auto-Shutdown Policy</h2>
-			{#if appState}
-				<div class="toggle">
-					<input
-						type="checkbox"
-						id="auto"
-						checked={appState.settings.autoShutdownEnabled}
-						onchange={(e) =>
-							patchSettings({ autoShutdownEnabled: (e.target as HTMLInputElement).checked })}
-					/>
-					<label for="auto">Automatically shut down clients on battery</label>
+		<!-- Mobile Cards (< 768px) -->
+		<div class="fleet-cards">
+			{#if !appState}
+				<div class="fleet-card">
+					<div class="skeleton" style="height: 24px; width: 65%"></div>
 				</div>
-				<label class="field">
-					<span>Grace period on battery (seconds)</span>
-					<input
-						type="number"
-						min="0"
-						value={appState.settings.onBatteryGraceSec}
-						onchange={(e) =>
-							patchSettings({ onBatteryGraceSec: +(e.target as HTMLInputElement).value })}
-					/>
-				</label>
-				<div class="toggle">
-					<input
-						type="checkbox"
-						id="lb"
-						checked={appState.settings.triggerOnLowBattery}
-						onchange={(e) =>
-							patchSettings({ triggerOnLowBattery: (e.target as HTMLInputElement).checked })}
-					/>
-					<label for="lb">Trigger immediately on LOW BATTERY</label>
+			{:else if sortedClients.length === 0}
+				<div class="fleet-card empty-state">
+					<p>No client machines registered yet.</p>
+					<button type="button" class="primary sm" onclick={newClient}>
+						Add your first machine
+					</button>
 				</div>
-				<label class="field">
-					<span>Charge threshold % (0 = off)</span>
-					<input
-						type="number"
-						min="0"
-						max="100"
-						value={appState.settings.chargeThresholdPct}
-						onchange={(e) =>
-							patchSettings({ chargeThresholdPct: +(e.target as HTMLInputElement).value })}
-					/>
-				</label>
-				<label class="field">
-					<span>Runtime threshold seconds (0 = off)</span>
-					<input
-						type="number"
-						min="0"
-						value={appState.settings.runtimeThresholdSec}
-						onchange={(e) =>
-							patchSettings({ runtimeThresholdSec: +(e.target as HTMLInputElement).value })}
-					/>
-				</label>
-				<div class="toggle">
-					<input
-						type="checkbox"
-						id="self"
-						checked={appState.settings.shutdownSelf}
-						onchange={(e) =>
-							patchSettings({ shutdownSelf: (e.target as HTMLInputElement).checked })}
-					/>
-					<label for="self">Also shut down this host (needs SELF_SHUTDOWN_CMD)</label>
-				</div>
-				<p class="hint">{appState.policy.message}</p>
-			{/if}
-		</div>
-	</div>
-
-	<!-- Clients -->
-	<div class="section-title">
-		<h2>Client Machines</h2>
-		<button class="primary sm" onclick={newClient}>+ Add machine</button>
-	</div>
-	<div class="card" style="padding:0.25rem 0.5rem">
-		<table>
-			<thead>
-				<tr>
-					<th>Name</th><th>Status</th><th>IP / MAC</th><th>Order</th><th>Last seen</th><th></th>
-				</tr>
-			</thead>
-			<tbody>
-				{#each appState?.clients ?? [] as c (c.id)}
-					<tr>
-						<td>
-							<strong>{c.name}</strong>
-							{#if !c.enabled}<span class="badge muted sm">excluded</span>{/if}
-							{#if c.notes}<div class="muted" style="font-size:0.78rem">{c.notes}</div>{/if}
-						</td>
-						<td>
-							<span class="badge {clientBadge(c.status.health)}">
-								<span class="dot"></span>{c.status.health}
-							</span>
-							{#if pingMsg[c.id]}
-								<div class="ping-result {pingMsg[c.id].ok ? 'ok' : 'bad'}">
-									{pingMsg[c.id].ok ? '✓' : '✕'}
-									{pingMsg[c.id].text}
+			{:else}
+				{#each sortedClients as c, idx (c.id)}
+					{@const health = deriveClientStatus(c)}
+					{@const ping = pingMsg[c.id]}
+					{@const pingBusy = !!busy['ping:' + c.id]}
+					{@const noIp = !c.ip.trim()}
+					<article
+						class="fleet-card row-spring"
+						class:wol-flash={!!wolFlashing[c.id]}
+						style="--row-i: {idx}"
+					>
+						<div class="fleet-card-top">
+							<div style="min-width: 0">
+								<div class="client-name-row">
+									<span class="client-name"><bdi>{c.name}</bdi></span>
+									{#if c.os}<span class="os-tag">{c.os}</span>{/if}
 								</div>
+								{#if c.notes}
+									<div class="client-notes" style="white-space: normal; margin-top: 4px">
+										<bdi>{c.notes}</bdi>
+									</div>
+								{/if}
+							</div>
+							{#if c.enabled}
+								<span class="rail-pill">
+									#{c.shutdownOrder}
+									<span class="delay">+{c.shutdownDelaySec}{NBSP}s</span>
+								</span>
+							{:else}
+								<span class="rail-pill excluded">Excluded</span>
 							{/if}
-						</td>
-						<td class="muted" style="font-size:0.82rem">{c.ip || '—'}<br />{c.mac || '—'}</td>
-						<td>{c.shutdownOrder} <span class="muted">/{c.shutdownDelaySec}s</span></td>
-						<td class="muted" style="font-size:0.82rem">
-							{fmtTime(c.status.lastHeartbeat)}{#if c.status.agentVersion}<br />agent {c.status
-									.agentVersion}{/if}
-						</td>
-						<td>
-							<div class="btn-group">
-								<button class="sm" disabled={busy['ping:' + c.id]} onclick={() => pingClient(c)}>
-									{busy['ping:' + c.id] ? 'Pinging…' : 'Ping'}
-								</button>
-								<button class="sm" disabled={busy['wake:' + c.id]} onclick={() => wake(c)}>
-									Wake
+						</div>
+
+						<div class="health-stack">
+							<div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap">
+								<span class="badge {health.tone}"><span class="beacon"></span>{health.label}</span>
+								<span class="health-source">{health.source}</span>
+							</div>
+							{#if pingBusy}
+								<span class="pinging-sonar"><span class="beacon"></span>Pinging…</span>
+							{:else if ping}
+								<span class="ping-inline {ping.ok ? 'ok' : 'bad'}">
+									<Icon name={ping.ok ? 'check' : 'close'} />
+									{ping.text}
+								</span>
+							{/if}
+						</div>
+
+						<div class="fleet-card-meta">
+							<div class="fleet-card-kv">
+								<span class="k">IP address</span>
+								<span class="v"><bdi>{c.ip || '—'}</bdi></span>
+							</div>
+							<div class="fleet-card-kv">
+								<span class="k">MAC address</span>
+								<span class="v">{c.mac}</span>
+							</div>
+							<div class="fleet-card-kv">
+								<span class="k">Last heartbeat</span>
+								<span class="v">{fmtTime(c.status.lastHeartbeat)}</span>
+							</div>
+						</div>
+
+						<div class="fleet-card-actions">
+							<div class="fleet-card-actions-row">
+								<button
+									type="button"
+									class="ghost"
+									disabled={noIp || pingBusy}
+									onclick={() => pingClient(c)}
+								>
+									<Icon name="ping-radar" />
+									{pingBusy ? 'Pinging…' : 'Ping'}
 								</button>
 								<button
-									class="sm danger"
-									disabled={busy['off:' + c.id]}
+									type="button"
+									class="ghost"
+									disabled={!!busy['wake:' + c.id]}
+									onclick={() => wake(c)}
+								>
+									<Icon name="wake-wol" />
+									Wake
+								</button>
+								<button type="button" class="ghost" onclick={() => editClient(c)}>Edit</button>
+							</div>
+							<div class="fleet-card-actions-row destructive">
+								<button
+									type="button"
+									class="danger"
+									disabled={!!busy['off:' + c.id]}
 									onclick={() => shutdownClient(c)}
 								>
 									Shutdown
 								</button>
-								<button class="sm" onclick={() => editClient(c)}>Edit</button>
-								<button class="sm" onclick={() => removeClient(c)}>✕</button>
+								<button
+									type="button"
+									class="ghost"
+									disabled={!!busy['del:' + c.id]}
+									onclick={() => removeClient(c)}
+								>
+									<Icon name="trash-delete" />
+									Delete
+								</button>
 							</div>
-						</td>
-					</tr>
-				{:else}
-					<tr>
-						<td colspan="6" class="muted" style="padding:1rem">
-							No machines yet. Add one to manage its power.
-						</td>
-					</tr>
+						</div>
+					</article>
 				{/each}
-			</tbody>
-		</table>
-	</div>
-
-	<!-- Log -->
-	<div class="section-title"><h2>Activity Log</h2></div>
-	<div class="card">
-		<div class="log">
-			{#each (appState?.log ?? []).slice().reverse() as l, i (`${l.ts}-${i}`)}
-				<div class="line {l.level}">{new Date(l.ts).toLocaleTimeString()} · {l.msg}</div>
-			{:else}
-				<div class="muted">No activity yet.</div>
-			{/each}
+			{/if}
 		</div>
-	</div>
-</div>
+	</section>
 
-<!-- Add/Edit client dialog -->
-<dialog bind:this={dialog} onclose={() => (editing = null)}>
-	{#if editing}
-		<h2 style="margin-top:0">{editing.id ? 'Edit' : 'Add'} machine</h2>
-		{#if editing.id}
-			<label class="field">
-				<span>
-					Agent ID <span class="hint">— set this as <code>AGENT_ID</code> on the host</span>
-				</span>
-				<div class="agent-id">
-					<input
-						class="id-input"
-						readonly
-						type={showAgentId ? 'text' : 'password'}
-						value={editing.id}
-						aria-label="Agent ID"
-					/>
-					<button type="button" class="sm" onclick={() => (showAgentId = !showAgentId)}>
-						{showAgentId ? 'Hide' : 'Show'}
-					</button>
-					<button type="button" class="sm" onclick={copyAgentId}>
-						{copiedId ? 'Copied ✓' : 'Copy'}
-					</button>
+	<!-- Secondary 2-Column Workbench: UPS Controls + Auto-Shutdown Policy -->
+	<section class="section workbench" aria-label="UPS controls and shutdown policy">
+		<!-- UPS Controls -->
+		<div class="panel spring-in" style="--stagger: 3">
+			<div class="panel-header">
+				<div class="panel-header-title">
+					<Icon name="edit-sliders" />
+					<h2>UPS controls</h2>
 				</div>
-			</label>
-		{/if}
-		<label class="field">
-			<span>Name</span><input bind:value={editing.name} placeholder="workstation-1" />
-		</label>
-		<div class="row">
-			<label class="field" style="flex:1">
-				<span>MAC address (for Wake-on-LAN)</span><input
-					bind:value={editing.mac}
-					placeholder="aa:bb:cc:dd:ee:ff"
-				/>
-			</label>
-			<label class="field" style="flex:1">
-				<span>IP address</span><input bind:value={editing.ip} placeholder="192.168.1.50" />
-			</label>
+				{#if caps}
+					<span class="section-meta">{caps.commands.length} commands</span>
+				{/if}
+			</div>
+
+			{#if !caps}
+				<div class="skeleton" style="height: 36px; margin-bottom: 12px"></div>
+				<div class="skeleton" style="height: 36px; width: 82%"></div>
+			{:else}
+				<div class="control-group">
+					<span class="overline">Beeper</span>
+					<div class="btn-group">
+						<button
+							type="button"
+							class="sm"
+							disabled={!hasCmd('beeper.mute') || !!busy['cmd:beeper.mute']}
+							onclick={() => runCmd('beeper.mute')}
+						>
+							<Icon name="beeper-mute" />
+							Mute
+						</button>
+						<button
+							type="button"
+							class="sm"
+							disabled={!hasCmd('beeper.disable') || !!busy['cmd:beeper.disable']}
+							onclick={() => runCmd('beeper.disable')}
+						>
+							Disable
+						</button>
+						<button
+							type="button"
+							class="sm"
+							disabled={!hasCmd('beeper.enable') || !!busy['cmd:beeper.enable']}
+							onclick={() => runCmd('beeper.enable')}
+						>
+							<Icon name="beeper-on" />
+							Enable
+						</button>
+					</div>
+				</div>
+
+				<div class="control-group">
+					<span class="overline">Battery self-test</span>
+					<div class="btn-group">
+						<button
+							type="button"
+							class="sm"
+							disabled={!hasCmd('test.battery.start.quick') ||
+								!!busy['cmd:test.battery.start.quick']}
+							onclick={() => runCmd('test.battery.start.quick')}
+						>
+							<Icon name="self-test" />
+							Quick test
+						</button>
+						<button
+							type="button"
+							class="sm"
+							disabled={!hasCmd('test.battery.start.deep') || !!busy['cmd:test.battery.start.deep']}
+							onclick={() => runCmd('test.battery.start.deep')}
+						>
+							Deep test
+						</button>
+						<button
+							type="button"
+							class="sm"
+							disabled={!hasCmd('test.battery.stop') || !!busy['cmd:test.battery.stop']}
+							onclick={() => runCmd('test.battery.stop')}
+						>
+							Stop test
+						</button>
+					</div>
+				</div>
+
+				{#if hasCmd('load.off') || hasCmd('load.on')}
+					<div class="breaker-bay">
+						<div class="breaker-head">
+							<Icon name="breaker-off" />
+							<span class="overline" style="color: inherit">Master load breaker</span>
+						</div>
+						<p class="breaker-note">
+							Single load bank: cutting load power drops every connected machine and this host
+							immediately.
+						</p>
+						<div class="btn-group">
+							<button
+								type="button"
+								class="sm danger"
+								disabled={!hasCmd('load.off') || !!busy['cmd:load.off']}
+								onclick={() => runCmd('load.off')}
+							>
+								<Icon name="breaker-off" />
+								Cut load power
+							</button>
+							<button
+								type="button"
+								class="sm ghost"
+								disabled={!hasCmd('load.on') || !!busy['cmd:load.on']}
+								onclick={() => runCmd('load.on')}
+							>
+								<Icon name="breaker-on" />
+								Restore load
+							</button>
+						</div>
+					</div>
+				{/if}
+
+				{#if userRwVars.length > 0}
+					<div class="control-group">
+						<span class="overline">UPS thresholds &amp; delays</span>
+						<div class="rw-list">
+							{#each userRwVars as v (v.name)}
+								{@const live = ups?.vars[v.name] ?? v.value}
+								{@const draftVal = rwEdits[v.name] ?? live}
+								{@const dirty = rwEdits[v.name] !== undefined && rwEdits[v.name] !== live}
+								<div class="rw-item">
+									<div class="rw-label-row">
+										<label class="rw-label" for={`rw-${v.name}`}>
+											{v.label}{v.unit ? ` (${v.unit})` : ''}
+										</label>
+										<span class="rw-key">{v.name}</span>
+									</div>
+									<div class="rw-input-row">
+										<input
+											id={`rw-${v.name}`}
+											type="text"
+											class="mono tabular"
+											value={draftVal}
+											oninput={(e) => {
+												rwEdits = {
+													...rwEdits,
+													[v.name]: (e.target as HTMLInputElement).value
+												};
+											}}
+										/>
+										<button
+											type="button"
+											class="sm {dirty ? 'primary' : 'ghost'}"
+											disabled={!dirty || !!busy['rw:' + v.name]}
+											onclick={() => saveRw(v.name)}
+										>
+											Save
+										</button>
+									</div>
+								</div>
+							{/each}
+						</div>
+					</div>
+				{/if}
+			{/if}
 		</div>
-		<div class="row">
-			<label class="field" style="flex:1">
-				<span>Agent port</span><input type="number" bind:value={editing.agentPort} />
-			</label>
-			<label class="field" style="flex:2">
-				<span>Agent token</span><input
-					type="password"
-					bind:value={editing.agentToken}
-					placeholder={editing.id && editing.hasAgentToken
-						? 'Leave blank to keep existing token'
-						: 'shared secret with the agent'}
-				/>
-			</label>
+
+		<!-- Auto-Shutdown Policy -->
+		<div class="panel spring-in" style="--stagger: 4">
+			<div class="panel-header">
+				<div class="panel-header-title">
+					<Icon name="policy-shield" />
+					<h2>Auto-shutdown policy</h2>
+				</div>
+				{#if appState}
+					<span class="badge {appState.settings.autoShutdownEnabled ? 'mains' : 'neutral'}">
+						{appState.settings.autoShutdownEnabled ? 'Armed' : 'Disabled'}
+					</span>
+				{/if}
+			</div>
+
+			{#if !appState}
+				<div class="skeleton" style="height: 44px; margin-bottom: 12px"></div>
+				<div class="skeleton" style="height: 44px; margin-bottom: 12px"></div>
+				<div class="skeleton" style="height: 44px; width: 78%"></div>
+			{:else}
+				<label class="toggle-row">
+					<span class="toggle-copy">
+						<span class="toggle-title">Shut down clients on battery</span>
+						<span class="toggle-sub">
+							Runs the ordered shutdown rail when any threshold trips
+						</span>
+					</span>
+					<span class="switch">
+						<input
+							type="checkbox"
+							checked={appState.settings.autoShutdownEnabled}
+							disabled={!!busy['settings']}
+							onchange={(e) =>
+								patchSettings({
+									autoShutdownEnabled: (e.target as HTMLInputElement).checked
+								})}
+						/>
+						<span class="switch-track"><span class="switch-thumb"></span></span>
+					</span>
+				</label>
+
+				<label class="toggle-row">
+					<span class="toggle-copy">
+						<span class="toggle-title">Trigger immediately on low battery</span>
+						<span class="toggle-sub">Bypass grace timer when NUT reports LB</span>
+					</span>
+					<span class="switch">
+						<input
+							type="checkbox"
+							checked={appState.settings.triggerOnLowBattery}
+							disabled={!!busy['settings']}
+							onchange={(e) =>
+								patchSettings({
+									triggerOnLowBattery: (e.target as HTMLInputElement).checked
+								})}
+						/>
+						<span class="switch-track"><span class="switch-thumb"></span></span>
+					</span>
+				</label>
+
+				<div class="policy-grid">
+					<div class="field">
+						<label class="field-label" for="policy-grace"><span>Grace period</span></label>
+						<div class="input-with-unit">
+							<input
+								id="policy-grace"
+								type="number"
+								min="0"
+								value={appState.settings.onBatteryGraceSec}
+								disabled={!!busy['settings']}
+								onchange={(e) =>
+									handleNumericSetting('onBatteryGraceSec', e.target as HTMLInputElement)}
+							/>
+							<span class="input-unit">s</span>
+						</div>
+					</div>
+					<div class="field">
+						<label class="field-label" for="policy-charge"><span>Charge floor</span></label>
+						<div class="input-with-unit">
+							<input
+								id="policy-charge"
+								type="number"
+								min="0"
+								max="100"
+								value={appState.settings.chargeThresholdPct}
+								disabled={!!busy['settings']}
+								onchange={(e) =>
+									handleNumericSetting('chargeThresholdPct', e.target as HTMLInputElement)}
+							/>
+							<span class="input-unit">%</span>
+						</div>
+						<span class="field-hint">0 = off</span>
+					</div>
+					<div class="field">
+						<label class="field-label" for="policy-runtime"><span>Runtime floor</span></label>
+						<div class="input-with-unit">
+							<input
+								id="policy-runtime"
+								type="number"
+								min="0"
+								value={appState.settings.runtimeThresholdSec}
+								disabled={!!busy['settings']}
+								onchange={(e) =>
+									handleNumericSetting('runtimeThresholdSec', e.target as HTMLInputElement)}
+							/>
+							<span class="input-unit">s</span>
+						</div>
+						<span class="field-hint">0 = off</span>
+					</div>
+				</div>
+
+				<label class="toggle-row" style="border-bottom: none; margin-bottom: 0">
+					<span class="toggle-copy">
+						<span class="toggle-title">Also shut down this host</span>
+						<span class="toggle-sub">
+							Runs <code>SELF_SHUTDOWN_CMD</code> after all clients finish
+						</span>
+					</span>
+					<span class="switch">
+						<input
+							type="checkbox"
+							checked={appState.settings.shutdownSelf}
+							disabled={!!busy['settings']}
+							onchange={(e) =>
+								patchSettings({
+									shutdownSelf: (e.target as HTMLInputElement).checked
+								})}
+						/>
+						<span class="switch-track"><span class="switch-thumb"></span></span>
+					</span>
+				</label>
+
+				<div class="policy-status-bar">
+					<span class="overline" style="display: block; margin-bottom: 4px">Policy engine</span>
+					<span>{appState.policy.message}</span>
+				</div>
+			{/if}
 		</div>
-		<div class="row">
-			<label class="field" style="flex:1">
-				<span>Shutdown order</span><input type="number" bind:value={editing.shutdownOrder} />
-			</label>
-			<label class="field" style="flex:1">
-				<span>Delay after (s)</span><input type="number" bind:value={editing.shutdownDelaySec} />
-			</label>
-			<label class="field" style="flex:1"><span>OS</span><input bind:value={editing.os} /></label>
+	</section>
+
+	<!-- Activity Stream -->
+	<section class="section spring-in" style="--stagger: 5" aria-labelledby="log-heading">
+		<div class="section-header">
+			<div class="section-title-wrap">
+				<h2 id="log-heading">Activity stream</h2>
+				<span class="section-meta">Live daemon, NUT, and client events</span>
+			</div>
 		</div>
-		<div class="row">
-			<label class="field" style="flex:1">
-				<span>WoL broadcast</span><input bind:value={editing.broadcastAddr} />
-			</label>
-			<label class="field" style="flex:1">
-				<span>WoL port</span><input type="number" bind:value={editing.wolPort} />
-			</label>
+		<div class="panel" style="padding: var(--space-3)">
+			<div class="log-well" role="log" aria-live="polite">
+				{#each (appState?.log ?? []).slice().reverse() as entry, idx (`${entry.ts}-${idx}`)}
+					<div class="log-line is-{entry.level}">
+						<span class="log-ts">{fmtTime(entry.ts)}</span>
+						<span class="log-lvl {entry.level}">
+							{entry.level === 'error' ? 'ERR' : entry.level === 'warn' ? 'WARN' : 'INFO'}
+						</span>
+						<span class="log-msg"><bdi>{entry.msg}</bdi></span>
+					</div>
+				{:else}
+					<div style="padding: 12px 4px; color: var(--ink-muted)">No activity recorded yet.</div>
+				{/each}
+			</div>
 		</div>
-		<label class="field"><span>Notes</span><input bind:value={editing.notes} /></label>
-		<div class="toggle">
-			<input type="checkbox" id="enabled" bind:checked={editing.enabled} />
-			<label for="enabled">Include in automatic on-battery shutdown</label>
-		</div>
-		<div class="row" style="margin-top:0.5rem">
+	</section>
+</main>
+
+<ConfirmDialog request={confirmReq} onClose={() => (confirmReq = null)} />
+
+<ClientDialog
+	client={editingClient}
+	saving={!!busy['saveClient']}
+	serverError={clientSaveError}
+	onClose={() => {
+		editingClient = null;
+		clientSaveError = null;
+	}}
+	onSave={saveClient}
+	onCopied={() => pushToast('Agent ID copied to clipboard', 'ok')}
+/>
+
+<div class="toast-stack" aria-live="polite">
+	{#each toasts as t (t.id)}
+		<div class="toast {t.kind}" role={t.kind === 'error' ? 'alert' : 'status'}>
+			<div class="toast-body">{t.message}</div>
 			<button
-				onclick={() => {
-					dialog?.close();
-					editing = null;
-				}}
+				type="button"
+				class="ghost icon-only"
+				style="min-height: 24px; width: 24px; border: none"
+				aria-label="Dismiss"
+				onclick={() => dismissToast(t.id)}
 			>
-				Cancel
+				<Icon name="close" />
 			</button>
-			<button class="primary right" disabled={busy['saveClient']} onclick={saveClient}>Save</button>
 		</div>
-	{/if}
-</dialog>
+	{/each}
+</div>

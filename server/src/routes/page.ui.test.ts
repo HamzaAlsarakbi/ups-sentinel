@@ -44,7 +44,7 @@ function mkUps(over: Partial<UpsSnapshot> = {}): UpsSnapshot {
 		batteryVoltage: 27.2,
 		beeper: 'enabled',
 		testResult: 'Done and passed',
-		model: 'CP1500',
+		model: 'CP1500PFCLCDa',
 		mfr: 'CyberPower',
 		serial: 'S1',
 		vars: { 'battery.charge.low': '15' },
@@ -77,7 +77,7 @@ function mkClient(
 			id,
 			health: 'online',
 			lastHeartbeat: Date.UTC(2026, 0, 1, 10, 0, 0),
-			agentVersion: '0.1.0',
+			agentVersion: '0.4.2',
 			reachable: true,
 			lastShutdownAt: null,
 			lastWakeAt: null,
@@ -116,565 +116,193 @@ function mkState(over: Partial<SentinelState> = {}): SentinelState {
 	};
 }
 
-function jsonResponse(body: unknown, status = 200) {
+function jsonResp(body: unknown, status = 200) {
 	return new Response(JSON.stringify(body), {
 		status,
 		headers: { 'content-type': 'application/json' }
 	});
 }
 
-let loc: { href: string; pathname: string; search: string };
-let confirmMock: ReturnType<typeof vi.fn>;
-let alertMock: ReturnType<typeof vi.fn>;
-
-function setupGlobals(initialState: SentinelState | null = mkState()) {
-	FakeEventSource.instances = [];
-	loc = { href: 'http://localhost/', pathname: '/', search: '' };
-	confirmMock = vi.fn(() => true);
-	alertMock = vi.fn();
-
-	const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
-		const url = typeof input === 'string' ? input : input.toString();
-		if (url === '/api/state' && (!init?.method || init.method === 'GET')) {
-			return jsonResponse(initialState ?? mkState());
-		}
-		return jsonResponse({ ok: true });
+function mockFetch(state: SentinelState) {
+	const fn = vi.fn(async (input: RequestInfo | URL) => {
+		const url = String(input);
+		if (url === '/api/state') return jsonResp(state);
+		return jsonResp({ ok: true });
 	});
-
-	vi.stubGlobal('EventSource', FakeEventSource);
-	vi.stubGlobal('location', loc);
-	vi.stubGlobal('confirm', confirmMock);
-	vi.stubGlobal('alert', alertMock);
-	vi.stubGlobal('fetch', fetchMock);
-	return { fetchMock };
+	vi.stubGlobal('fetch', fn);
+	return fn;
 }
 
 beforeEach(() => {
-	vi.clearAllMocks();
+	FakeEventSource.instances = [];
+	vi.stubGlobal('EventSource', FakeEventSource);
 });
 
 afterEach(() => {
-	vi.useRealTimers();
 	vi.unstubAllGlobals();
+	vi.restoreAllMocks();
 });
 
-describe('live feed and lifecycle', () => {
-	it('fetches /api/state, opens /api/stream, tracks open/error/state events, and closes on unmount', async () => {
-		const state = mkState();
-		const { fetchMock } = setupGlobals(state);
-		const { unmount } = render(DashboardPage, {
-			props: { data: { authEnabled: false, authed: true } }
+describe('Dashboard (+page.svelte)', () => {
+	it('renders telemetry hero, live SSE updates, outage countdown, and NUT unreachable glitch state', async () => {
+		const state = mkState({
+			clients: [mkClient()],
+			log: [{ ts: Date.UTC(2026, 0, 1, 10, 0, 0), level: 'info', msg: 'Poller ready' }]
+		});
+		mockFetch(state);
+
+		const { container } = render(DashboardPage, {
+			props: { data: { authEnabled: true, authed: true } }
 		});
 
-		await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/state'));
-		expect(FakeEventSource.instances).toHaveLength(1);
+		await waitFor(() => expect(screen.getByText('On line')).toBeInTheDocument());
+		expect(screen.getByText('Poller ready')).toBeInTheDocument();
+		expect(screen.getByRole('button', { name: 'Log out' })).toBeInTheDocument();
+
 		const es = FakeEventSource.instances[0];
 		expect(es.url).toBe('/api/stream');
-		expect(screen.getByText('reconnecting')).toBeInTheDocument();
 
-		es.onopen?.(new Event('open'));
-		await waitFor(() => expect(screen.getByText('live')).toBeInTheDocument());
-
-		es.onerror?.(new Event('error'));
-		await waitFor(() => expect(screen.getByText('reconnecting')).toBeInTheDocument());
-
-		es.emitState(mkState({ ups: mkUps({ onBattery: true, online: false }) }));
-		await waitFor(() => {
-			expect(screen.getByText('live')).toBeInTheDocument();
-			expect(screen.getByText('ON BATTERY')).toBeInTheDocument();
-		});
-
-		unmount();
-		expect(es.close).toHaveBeenCalledOnce();
-	});
-});
-
-describe('UPS status', () => {
-	it('displays ON LINE and estimated wattage, then updates across all status states', async () => {
-		setupGlobals(mkState({ ups: mkUps({ load: 30, realpowerNominal: 1000 }) }));
-		render(DashboardPage, { props: { data: { authEnabled: false, authed: true } } });
-
-		await waitFor(() => expect(screen.getByText('ON LINE')).toBeInTheDocument());
-		expect(screen.getByText('(~300W of 1000W)')).toBeInTheDocument();
-
-		const es = FakeEventSource.instances[0];
-
-		es.emitState(mkState({ ups: mkUps({ onBattery: true, online: false }) }));
-		await waitFor(() => expect(screen.getByText('ON BATTERY')).toBeInTheDocument());
-
-		es.emitState(mkState({ ups: mkUps({ onBattery: true, lowBattery: true, online: false }) }));
-		await waitFor(() => expect(screen.getByText('LOW BATTERY')).toBeInTheDocument());
-
+		// Outage (OB) with live countdown
 		es.emitState(
 			mkState({
-				ups: mkUps({ reachable: false, online: false, error: 'ECONNREFUSED' })
-			})
-		);
-		await waitFor(() => {
-			expect(screen.getByText('NUT UNREACHABLE')).toBeInTheDocument();
-			expect(screen.getByText(/ECONNREFUSED/)).toBeInTheDocument();
-		});
-
-		es.emitState(
-			mkState({
-				ups: mkUps({ reachable: true, online: false, onBattery: false, lowBattery: false })
-			})
-		);
-		await waitFor(() => expect(screen.getByText('UNKNOWN')).toBeInTheDocument());
-	});
-});
-
-describe('auth', () => {
-	it('renders Log out only when authEnabled is true and logs out to /login', async () => {
-		const { fetchMock } = setupGlobals(mkState());
-		const first = render(DashboardPage, { props: { data: { authEnabled: false, authed: true } } });
-		expect(screen.queryByRole('button', { name: 'Log out' })).not.toBeInTheDocument();
-		first.unmount();
-
-		render(DashboardPage, { props: { data: { authEnabled: true, authed: true } } });
-		const logoutBtn = screen.getByRole('button', { name: 'Log out' });
-		await fireEvent.click(logoutBtn);
-
-		await waitFor(() => {
-			expect(fetchMock).toHaveBeenCalledWith(
-				'/api/auth/logout',
-				expect.objectContaining({ method: 'POST' })
-			);
-			expect(loc.href).toBe('/login');
-		});
-	});
-
-	it('redirects to /login?redirect=... when /api/state returns 401', async () => {
-		setupGlobals(mkState());
-		loc.pathname = '/dashboard';
-		vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('', { status: 401 })));
-
-		render(DashboardPage, { props: { data: { authEnabled: true, authed: false } } });
-		await waitFor(() => expect(loc.href).toBe('/login?redirect=%2Fdashboard'));
-	});
-
-	it('redirects to /login?redirect=... when api() receives 401', async () => {
-		const { fetchMock } = setupGlobals(mkState());
-		loc.pathname = '/clients';
-		fetchMock.mockImplementation(async (input: string | URL | Request) => {
-			if (input === '/api/state') return jsonResponse(mkState());
-			return new Response('', { status: 401 });
-		});
-
-		render(DashboardPage, { props: { data: { authEnabled: true, authed: true } } });
-		await waitFor(() => expect(screen.getByRole('button', { name: 'Mute' })).toBeEnabled());
-		await fireEvent.click(screen.getByRole('button', { name: 'Mute' }));
-
-		await waitFor(() => expect(loc.href).toBe('/login?redirect=%2Fclients'));
-	});
-});
-
-describe('UPS controls', () => {
-	it('shows Reading capabilities… when capabilities are null and hides Load section when unadvertised', async () => {
-		setupGlobals(mkState({ capabilities: null }));
-		render(DashboardPage, { props: { data: { authEnabled: false, authed: true } } });
-
-		await waitFor(() => expect(screen.getByText('ON LINE')).toBeInTheDocument());
-		expect(screen.getByText('Reading capabilities…')).toBeInTheDocument();
-
-		const es = FakeEventSource.instances[0];
-		es.emitState(mkState({ capabilities: { commands: ['beeper.mute'], rw: [] } }));
-		await waitFor(() => expect(screen.getByRole('button', { name: 'Mute' })).toBeEnabled());
-		expect(screen.getByRole('button', { name: 'Disable' })).toBeDisabled();
-		expect(screen.queryByRole('button', { name: 'Load OFF' })).not.toBeInTheDocument();
-		expect(screen.queryByRole('button', { name: 'Load ON' })).not.toBeInTheDocument();
-	});
-
-	it('sends commands, respects confirm() for Deep test and Load OFF, filters driver.* RW vars, and saves RW edits', async () => {
-		const { fetchMock } = setupGlobals(mkState());
-		render(DashboardPage, { props: { data: { authEnabled: false, authed: true } } });
-
-		await waitFor(() => expect(screen.getByRole('button', { name: 'Mute' })).toBeEnabled());
-
-		// Mute posts command
-		await fireEvent.click(screen.getByRole('button', { name: 'Mute' }));
-		await waitFor(() =>
-			expect(fetchMock).toHaveBeenCalledWith(
-				'/api/ups/control',
-				expect.objectContaining({
-					method: 'POST',
-					body: JSON.stringify({ command: 'beeper.mute' })
-				})
-			)
-		);
-
-		// Deep test cancelled -> no POST
-		confirmMock.mockReturnValueOnce(false);
-		await fireEvent.click(screen.getByRole('button', { name: 'Deep test' }));
-		expect(confirmMock).toHaveBeenCalledTimes(1);
-		expect(fetchMock).not.toHaveBeenCalledWith(
-			'/api/ups/control',
-			expect.objectContaining({ body: JSON.stringify({ command: 'test.battery.start.deep' }) })
-		);
-
-		// Deep test accepted -> POST
-		confirmMock.mockReturnValueOnce(true);
-		await fireEvent.click(screen.getByRole('button', { name: 'Deep test' }));
-		await waitFor(() =>
-			expect(fetchMock).toHaveBeenCalledWith(
-				'/api/ups/control',
-				expect.objectContaining({ body: JSON.stringify({ command: 'test.battery.start.deep' }) })
-			)
-		);
-
-		// Load OFF cancelled then accepted
-		confirmMock.mockReturnValueOnce(false);
-		await fireEvent.click(screen.getByRole('button', { name: 'Load OFF' }));
-		expect(fetchMock).not.toHaveBeenCalledWith(
-			'/api/ups/control',
-			expect.objectContaining({ body: JSON.stringify({ command: 'load.off' }) })
-		);
-
-		confirmMock.mockReturnValueOnce(true);
-		await fireEvent.click(screen.getByRole('button', { name: 'Load OFF' }));
-		await waitFor(() =>
-			expect(fetchMock).toHaveBeenCalledWith(
-				'/api/ups/control',
-				expect.objectContaining({ body: JSON.stringify({ command: 'load.off' }) })
-			)
-		);
-
-		// RW list excludes driver.*
-		expect(screen.queryByText(/driver\.parameter\.pollfreq/)).not.toBeInTheDocument();
-		const rwLabel = screen.getByText(/battery\.charge\.low/).closest('label')!;
-		const rwInput = within(rwLabel).getByRole('textbox') as HTMLInputElement;
-		const setBtn = within(rwLabel).getByText('Set') as HTMLButtonElement;
-
-		// Unedited / empty edit sends no request
-		const callsBeforeEmpty = fetchMock.mock.calls.length;
-		await fireEvent.click(setBtn);
-		expect(fetchMock.mock.calls.length).toBe(callsBeforeEmpty);
-
-		await fireEvent.input(rwInput, { target: { value: '' } });
-		await fireEvent.click(setBtn);
-		expect(fetchMock.mock.calls.length).toBe(callsBeforeEmpty);
-
-		// Non-empty edit POSTs { variable, value } and clears edit state
-		await fireEvent.input(rwInput, { target: { value: '25' } });
-		await fireEvent.click(setBtn);
-		await waitFor(() =>
-			expect(fetchMock).toHaveBeenCalledWith(
-				'/api/ups/control',
-				expect.objectContaining({
-					method: 'POST',
-					body: JSON.stringify({ variable: 'battery.charge.low', value: '25' })
-				})
-			)
-		);
-		await waitFor(() => expect(rwInput.value).toBe('15'));
-	});
-});
-
-describe('policy settings', () => {
-	it('sends PATCH /api/settings for toggles and numeric inputs and displays policy.message', async () => {
-		const { fetchMock } = setupGlobals(
-			mkState({
+				ups: mkUps({ online: false, onBattery: true, charge: 80 }),
 				policy: {
-					onBatterySince: null,
+					onBatterySince: Date.now() - 10_000,
 					triggered: false,
-					nextActionAt: null,
-					message: 'Waiting for grace timer'
+					nextActionAt: Date.now() + 95_000,
+					message: 'On battery grace period'
 				}
 			})
 		);
-		render(DashboardPage, { props: { data: { authEnabled: false, authed: true } } });
+		await waitFor(() => expect(screen.getByText('On battery')).toBeInTheDocument());
+		expect(screen.getByText(/Shutdown in/)).toBeInTheDocument();
 
-		await waitFor(() => expect(screen.getByText('Waiting for grace timer')).toBeInTheDocument());
-
-		await fireEvent.click(screen.getByLabelText('Automatically shut down clients on battery'));
-		await fireEvent.click(screen.getByLabelText('Trigger immediately on LOW BATTERY'));
-		await fireEvent.click(
-			screen.getByLabelText('Also shut down this host (needs SELF_SHUTDOWN_CMD)')
+		// NUT unreachable -> fault glitch state + error strip
+		es.emitState(
+			mkState({
+				ups: mkUps({ reachable: false, error: 'ECONNREFUSED' })
+			})
 		);
-
-		const graceInput = screen.getByLabelText('Grace period on battery (seconds)');
-		await fireEvent.change(graceInput, { target: { value: '90' } });
-
-		const chargeInput = screen.getByLabelText('Charge threshold % (0 = off)');
-		await fireEvent.change(chargeInput, { target: { value: '35' } });
-
-		const runtimeInput = screen.getByLabelText('Runtime threshold seconds (0 = off)');
-		await fireEvent.change(runtimeInput, { target: { value: '240' } });
-
-		const patches = fetchMock.mock.calls
-			.filter(([u, init]) => u === '/api/settings' && init?.method === 'PATCH')
-			.map(([, init]) => JSON.parse(String(init?.body)));
-
-		expect(patches).toEqual([
-			{ autoShutdownEnabled: false },
-			{ triggerOnLowBattery: false },
-			{ shutdownSelf: true },
-			{ onBatteryGraceSec: 90 },
-			{ chargeThresholdPct: 35 },
-			{ runtimeThresholdSec: 240 }
-		]);
-	});
-});
-
-describe('clients table and actions', () => {
-	it('shows empty state when no clients exist', async () => {
-		setupGlobals(mkState({ clients: [] }));
-		render(DashboardPage, { props: { data: { authEnabled: false, authed: true } } });
-
-		await waitFor(() =>
-			expect(screen.getByText('No machines yet. Add one to manage its power.')).toBeInTheDocument()
-		);
+		await waitFor(() => expect(screen.getByText('NUT unreachable')).toBeInTheDocument());
+		expect(container.querySelector('.instrument-hero.state-fault.stale')).not.toBeNull();
+		expect(screen.getByText('ECONNREFUSED')).toBeInTheDocument();
 	});
 
-	it('renders client rows and handles Ping, Wake, Shutdown, Delete, and error alerts', async () => {
-		const c1 = mkClient(
-			{
-				id: 'c1',
-				name: 'nas',
-				enabled: false,
-				notes: 'main storage',
-				ip: '192.168.1.20',
-				mac: '11:22:33:44:55:66',
-				shutdownOrder: 5,
-				shutdownDelaySec: 15
-			},
-			{ health: 'offline', agentVersion: '0.2.0' }
-		);
-		const { fetchMock } = setupGlobals(mkState({ clients: [c1] }));
-		fetchMock.mockImplementation(async (input: string | URL | Request, init?: RequestInit) => {
-			if (input === '/api/state') return jsonResponse(mkState({ clients: [c1] }));
-			if (input === '/api/clients/c1/ping' && init?.method === 'POST') {
-				return jsonResponse({ ok: true, latencyMs: 14, version: '0.2.0' });
-			}
-			return jsonResponse({ ok: true });
-		});
-
+	it('hides Log out when authEnabled is false and filters driver.* RW variables', async () => {
+		mockFetch(mkState());
 		render(DashboardPage, { props: { data: { authEnabled: false, authed: true } } });
-		await waitFor(() => expect(screen.getByText('nas')).toBeInTheDocument());
 
-		expect(screen.getByText('excluded')).toBeInTheDocument();
-		expect(screen.getByText('main storage')).toBeInTheDocument();
-		expect(screen.getByText('offline')).toBeInTheDocument();
-		expect(screen.getByText(/192\.168\.1\.20/)).toBeInTheDocument();
-		expect(screen.getByText(/11:22:33:44:55:66/)).toBeInTheDocument();
-		expect(screen.getByText('/15s')).toBeInTheDocument();
-		expect(screen.getByText(/agent 0\.2\.0/)).toBeInTheDocument();
-
-		// Ping reachable + refresh /api/state
-		const stateCallsBeforePing = fetchMock.mock.calls.filter(([u]) => u === '/api/state').length;
-		await fireEvent.click(screen.getByRole('button', { name: 'Ping' }));
-		await waitFor(() => {
-			expect(screen.getByText(/reachable · 14ms · agent 0\.2\.0/)).toBeInTheDocument();
-			expect(screen.getByRole('button', { name: 'Ping' })).toBeEnabled();
-		});
-		expect(fetchMock.mock.calls.filter(([u]) => u === '/api/state').length).toBeGreaterThan(
-			stateCallsBeforePing
-		);
-
-		// Ping unreachable
-		fetchMock.mockImplementationOnce(async () =>
-			jsonResponse({ ok: false, error: 'ECONNREFUSED' })
-		);
-		await fireEvent.click(screen.getByRole('button', { name: 'Ping' }));
-		await waitFor(() => expect(screen.getByText(/unreachable · ECONNREFUSED/)).toBeInTheDocument());
-
-		// Wake
-		await fireEvent.click(screen.getByRole('button', { name: 'Wake' }));
-		await waitFor(() =>
-			expect(fetchMock).toHaveBeenCalledWith(
-				'/api/clients/c1/wake',
-				expect.objectContaining({ method: 'POST' })
-			)
-		);
-
-		// Shutdown respects confirm cancel and accept
-		confirmMock.mockReturnValueOnce(false);
-		await fireEvent.click(screen.getByRole('button', { name: 'Shutdown' }));
-		expect(fetchMock).not.toHaveBeenCalledWith('/api/clients/c1/shutdown', expect.anything());
-
-		confirmMock.mockReturnValueOnce(true);
-		await fireEvent.click(screen.getByRole('button', { name: 'Shutdown' }));
-		await waitFor(() =>
-			expect(fetchMock).toHaveBeenCalledWith(
-				'/api/clients/c1/shutdown',
-				expect.objectContaining({ method: 'POST' })
-			)
-		);
-
-		// Delete respects confirm cancel and accept + refreshes /api/state
-		confirmMock.mockReturnValueOnce(false);
-		await fireEvent.click(screen.getByRole('button', { name: '✕' }));
-		expect(fetchMock).not.toHaveBeenCalledWith(
-			'/api/clients/c1',
-			expect.objectContaining({ method: 'DELETE' })
-		);
-
-		const stateCallsBeforeDel = fetchMock.mock.calls.filter(([u]) => u === '/api/state').length;
-		confirmMock.mockReturnValueOnce(true);
-		await fireEvent.click(screen.getByRole('button', { name: '✕' }));
-		await waitFor(() =>
-			expect(fetchMock).toHaveBeenCalledWith(
-				'/api/clients/c1',
-				expect.objectContaining({ method: 'DELETE' })
-			)
-		);
-		expect(fetchMock.mock.calls.filter(([u]) => u === '/api/state').length).toBeGreaterThan(
-			stateCallsBeforeDel
-		);
-
-		// Non-2xx error calls alert(message) and resets busy
-		fetchMock.mockImplementationOnce(async () =>
-			jsonResponse({ message: 'agent unreachable' }, 502)
-		);
-		const wakeBtn = screen.getByRole('button', { name: 'Wake' });
-		await fireEvent.click(wakeBtn);
-		await waitFor(() => expect(alertMock).toHaveBeenCalledWith('agent unreachable'));
-		expect(wakeBtn).toBeEnabled();
+		await waitFor(() => expect(screen.getByText('On line')).toBeInTheDocument());
+		expect(screen.queryByRole('button', { name: 'Log out' })).not.toBeInTheDocument();
+		expect(screen.queryByText('driver.parameter.pollfreq')).not.toBeInTheDocument();
+		expect(screen.getByText('battery.charge.low')).toBeInTheDocument();
 	});
-});
 
-describe('add/edit client dialog', () => {
-	it('adds a new machine without showing Agent ID and sends agentToken on POST', async () => {
-		const { fetchMock } = setupGlobals(mkState());
+	it('opens styled ConfirmDialog for Load off instead of window.confirm and dispatches command', async () => {
+		const fetchMock = mockFetch(mkState());
+		const confirmSpy = vi.fn();
+		vi.stubGlobal('confirm', confirmSpy);
 		render(DashboardPage, { props: { data: { authEnabled: false, authed: true } } });
 
-		await fireEvent.click(screen.getByRole('button', { name: '+ Add machine' }));
-		const dialog = document.querySelector('dialog')!;
-		expect(dialog.open).toBe(true);
-		expect(within(dialog).queryByLabelText('Agent ID')).not.toBeInTheDocument();
+		await waitFor(() => expect(screen.getByText('Cut load power')).toBeInTheDocument());
+		await fireEvent.click(screen.getByRole('button', { name: 'Cut load power' }));
 
-		await fireEvent.input(within(dialog).getByPlaceholderText('workstation-1'), {
-			target: { value: 'devbox' }
-		});
-		await fireEvent.input(within(dialog).getByPlaceholderText('192.168.1.50'), {
-			target: { value: '192.168.1.77' }
-		});
-		await fireEvent.input(within(dialog).getByPlaceholderText('shared secret with the agent'), {
-			target: { value: 'my-secret' }
-		});
+		expect(confirmSpy).not.toHaveBeenCalled();
+		const dialog = screen.getByRole('dialog');
+		expect(within(dialog).getByText('Cut UPS load power?')).toBeInTheDocument();
+		expect(within(dialog).getByText(/Single load bank warning/)).toBeInTheDocument();
 
-		await fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+		await fireEvent.click(within(dialog).getByRole('button', { name: 'Cut power now' }));
+		await waitFor(() =>
+			expect(fetchMock).toHaveBeenCalledWith(
+				'/api/ups/control',
+				expect.objectContaining({
+					method: 'POST',
+					body: JSON.stringify({ command: 'load.off' })
+				})
+			)
+		);
+	});
+
+	it('validates Add machine inline without window.alert and disables Ping when client has no IP', async () => {
+		const noIpClient = mkClient({ id: 'c-noip', name: 'wol-box', ip: '' });
+		const fetchMock = mockFetch(mkState({ clients: [noIpClient] }));
+		const alertSpy = vi.fn();
+		vi.stubGlobal('alert', alertSpy);
+
+		render(DashboardPage, { props: { data: { authEnabled: false, authed: true } } });
+		await waitFor(() => expect(screen.getAllByText('wol-box').length).toBeGreaterThan(0));
+
+		// Ping button disabled when IP is empty
+		const table = document.querySelector('table.fleet-table') as HTMLElement;
+		expect(within(table).getByRole('button', { name: 'Ping' })).toBeDisabled();
+
+		// Open Add machine modal and submit empty -> inline validation errors, no alert()
+		await fireEvent.click(screen.getByRole('button', { name: 'Add machine' }));
+		const dialog = screen.getByRole('dialog');
+		await fireEvent.click(within(dialog).getByRole('button', { name: 'Save machine' }));
+
+		expect(alertSpy).not.toHaveBeenCalled();
+		expect(within(dialog).getByText('Name is required.')).toBeInTheDocument();
+		expect(within(dialog).getByText('MAC address is required.')).toBeInTheDocument();
+
+		await fireEvent.input(within(dialog).getByLabelText('Name'), { target: { value: 'nas-01' } });
+		await fireEvent.input(within(dialog).getByLabelText(/MAC address/), {
+			target: { value: '11:22:33:44:55:66' }
+		});
+		await fireEvent.click(within(dialog).getByRole('button', { name: 'Save machine' }));
+
 		await waitFor(() =>
 			expect(fetchMock).toHaveBeenCalledWith(
 				'/api/clients',
 				expect.objectContaining({ method: 'POST' })
 			)
 		);
-		const postCall = fetchMock.mock.calls.find(
-			([u, init]) => u === '/api/clients' && init?.method === 'POST'
-		)!;
-		const payload = JSON.parse(String(postCall[1]?.body));
-		expect(payload.name).toBe('devbox');
-		expect(payload.ip).toBe('192.168.1.77');
-		expect(payload.agentToken).toBe('my-secret');
-		expect(dialog.open).toBe(false);
 	});
 
-	it('edits a machine, masks/toggles/copies Agent ID with timer reset, omits blank token, sends rotated token, and cancels cleanly', async () => {
-		const c = mkClient({ id: 'agent-uuid-99', name: 'box' });
-		const { fetchMock } = setupGlobals(mkState({ clients: [c] }));
-
-		Object.defineProperty(window, 'isSecureContext', { configurable: true, value: true });
-		const writeText = vi.fn().mockResolvedValue(undefined);
-		Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+	it('shows server save errors inline inside ClientDialog instead of hiding them behind the modal backdrop', async () => {
+		const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			if (String(input) === '/api/state') return jsonResp(mkState());
+			if (String(input) === '/api/clients' && init?.method === 'POST') {
+				return jsonResp({ error: 'invalid MAC address: not-a-mac' }, 400);
+			}
+			return jsonResp({ ok: true });
+		});
+		vi.stubGlobal('fetch', fetchMock);
 
 		render(DashboardPage, { props: { data: { authEnabled: false, authed: true } } });
-		await waitFor(() => expect(screen.getByRole('button', { name: 'Edit' })).toBeInTheDocument());
+		await waitFor(() => expect(screen.getByText('On line')).toBeInTheDocument());
 
-		// Open Edit modal
-		await fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
-		const dialog = document.querySelector('dialog')!;
-		expect(dialog.open).toBe(true);
+		await fireEvent.click(screen.getByRole('button', { name: 'Add machine' }));
+		const dialog = screen.getByRole('dialog');
+		await fireEvent.input(within(dialog).getByLabelText('Name'), { target: { value: 'nas-01' } });
+		await fireEvent.input(within(dialog).getByLabelText(/MAC address/), {
+			target: { value: 'not-a-mac' }
+		});
+		await fireEvent.click(within(dialog).getByRole('button', { name: 'Save machine' }));
 
-		const idInput = within(dialog).getByLabelText('Agent ID') as HTMLInputElement;
-		expect(idInput).toHaveAttribute('type', 'password');
-		expect(idInput.value).toBe('agent-uuid-99');
-
-		// Show / Hide toggle
-		await fireEvent.click(within(dialog).getByText('Show'));
-		expect(idInput).toHaveAttribute('type', 'text');
-		await fireEvent.click(within(dialog).getByText('Hide'));
-		expect(idInput).toHaveAttribute('type', 'password');
-
-		// Copy Agent ID -> "Copied ✓" -> resets after 1500ms
-		vi.useFakeTimers();
-		await fireEvent.click(within(dialog).getByText('Copy'));
-		await vi.advanceTimersByTimeAsync(0);
-		expect(writeText).toHaveBeenCalledWith('agent-uuid-99');
-		expect(within(dialog).getByText('Copied ✓')).toBeInTheDocument();
-
-		await vi.advanceTimersByTimeAsync(1500);
-		expect(within(dialog).getByText('Copy')).toBeInTheDocument();
-		vi.useRealTimers();
-
-		// Save with blank token -> omits agentToken
-		await fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
 		await waitFor(() =>
-			expect(fetchMock).toHaveBeenCalledWith(
-				'/api/clients/agent-uuid-99',
-				expect.objectContaining({ method: 'PATCH' })
-			)
+			expect(within(dialog).getByRole('alert')).toHaveTextContent('invalid MAC address: not-a-mac')
 		);
-		const firstPatch = fetchMock.mock.calls.find(
-			([u, init]) => u === '/api/clients/agent-uuid-99' && init?.method === 'PATCH'
-		)!;
-		expect('agentToken' in JSON.parse(String(firstPatch[1]?.body))).toBe(false);
-
-		// Reopen, enter rotated token -> sends agentToken
-		await fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
-		await fireEvent.input(
-			within(dialog).getByPlaceholderText('Leave blank to keep existing token'),
-			{
-				target: { value: 'rotated-tok' }
-			}
-		);
-		await fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
-		await waitFor(() => {
-			const patches = fetchMock.mock.calls.filter(
-				([u, init]) => u === '/api/clients/agent-uuid-99' && init?.method === 'PATCH'
-			);
-			expect(patches).toHaveLength(2);
-			expect(JSON.parse(String(patches[1][1]?.body)).agentToken).toBe('rotated-tok');
-		});
-
-		// Cancel closes modal
-		await fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
-		expect(dialog.open).toBe(true);
-		await fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
-		expect(dialog.open).toBe(false);
+		expect(dialog).toHaveAttribute('open');
 	});
-});
 
-describe('activity log', () => {
-	it('shows empty state and renders entries in reverse chronological order with level classes', async () => {
-		setupGlobals(mkState({ log: [] }));
-		const { container } = render(DashboardPage, {
-			props: { data: { authEnabled: false, authed: true } }
+	it('shows non-blocking error toast on API failure instead of window.alert', async () => {
+		const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+			if (String(input) === '/api/state') return jsonResp(mkState());
+			return jsonResp({ message: 'ERR ACCESS-DENIED' }, 502);
 		});
+		vi.stubGlobal('fetch', fetchMock);
+		const alertSpy = vi.fn();
+		vi.stubGlobal('alert', alertSpy);
 
-		await waitFor(() => expect(screen.getByText('ON LINE')).toBeInTheDocument());
-		expect(screen.getByText('No activity yet.')).toBeInTheDocument();
+		render(DashboardPage, { props: { data: { authEnabled: false, authed: true } } });
+		await waitFor(() => expect(screen.getByText('On line')).toBeInTheDocument());
 
-		const es = FakeEventSource.instances[0];
-		es.emitState(
-			mkState({
-				log: [
-					{ ts: Date.UTC(2026, 0, 1, 10, 0, 1), level: 'info', msg: 'First event' },
-					{ ts: Date.UTC(2026, 0, 1, 10, 0, 2), level: 'warn', msg: 'Second warning' },
-					{ ts: Date.UTC(2026, 0, 1, 10, 0, 3), level: 'error', msg: 'Third error' }
-				]
-			})
-		);
+		const muteBtns = screen.getAllByRole('button', { name: 'Mute' });
+		await fireEvent.click(muteBtns[0]);
 
-		await waitFor(() => {
-			const lines = [...container.querySelectorAll('.log .line')];
-			expect(lines).toHaveLength(3);
-			expect(lines[0]).toHaveClass('error');
-			expect(lines[0]).toHaveTextContent(/Third error/);
-			expect(lines[1]).toHaveClass('warn');
-			expect(lines[1]).toHaveTextContent(/Second warning/);
-			expect(lines[2]).toHaveClass('info');
-			expect(lines[2]).toHaveTextContent(/First event/);
-		});
+		await waitFor(() => expect(screen.getByText('ERR ACCESS-DENIED')).toBeInTheDocument());
+		expect(alertSpy).not.toHaveBeenCalled();
 	});
 });

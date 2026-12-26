@@ -4,9 +4,15 @@ import { SESSION_COOKIE, authEnabled, isValidSession } from '$lib/server/auth';
 
 bootstrap();
 
-// Paths reachable without a dashboard session. The machine-to-machine API
-// endpoints enforce their own auth inside the handler.
-const PUBLIC_PREFIXES = ['/login', '/api/auth/login', '/api/ups/event', '/api/clients/heartbeat'];
+// Paths reachable without a dashboard session. Passkey endpoints self-enforce
+// registration guards; machine-to-machine endpoints self-enforce auth.
+const PUBLIC_PREFIXES = [
+	'/login',
+	'/api/auth/passkey',
+	'/api/auth/status',
+	'/api/ups/event',
+	'/api/clients/heartbeat'
+];
 
 function setSecurityHeaders(res: Response): Response {
 	if (

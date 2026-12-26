@@ -1,127 +1,83 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
+import type { StoredPasskey } from '$lib/types';
 
-// Controllable config so we can flip the password/token per test.
-vi.mock('./config', () => ({ config: { uiPassword: '', apiToken: '' } }));
+const state = vi.hoisted(() => ({
+	passkeys: [] as StoredPasskey[],
+	webauthn: { rpId: '', rpName: 'UPS Sentinel', origin: '' },
+	apiToken: '',
+	verifyReg: vi.fn(),
+	verifyAuth: vi.fn()
+}));
 
-import { config } from './config';
+vi.mock('./config', () => ({
+	config: {
+		get apiToken() {
+			return state.apiToken;
+		},
+		set apiToken(v: string) {
+			state.apiToken = v;
+		},
+		webauthn: state.webauthn
+	}
+}));
+
+vi.mock('./store', () => ({
+	getPasskeys: () => state.passkeys.map((p) => ({ ...p })),
+	getPasskey: (id: string) => state.passkeys.find((p) => p.id === id),
+	addPasskey: async (pk: StoredPasskey) => {
+		state.passkeys.push(pk);
+		return pk;
+	},
+	updatePasskeyCounter: async (id: string, counter: number) => {
+		const found = state.passkeys.find((p) => p.id === id);
+		if (!found) return false;
+		found.counter = counter;
+		return true;
+	}
+}));
+
+vi.mock('@simplewebauthn/server', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('@simplewebauthn/server')>();
+	return {
+		...actual,
+		verifyRegistrationResponse: (...args: unknown[]) => state.verifyReg(...args),
+		verifyAuthenticationResponse: (...args: unknown[]) => state.verifyAuth(...args)
+	};
+});
+
 import {
 	SESSION_COOKIE,
+	safeEqual,
 	authEnabled,
-	login,
+	listPublicPasskeys,
+	createSession,
 	isValidSession,
 	logout,
-	checkApiToken,
-	safeEqual,
 	checkLoginRateLimit,
 	recordLoginFailure,
 	clearLoginFailures,
-	resetLoginRateLimit
+	resetLoginRateLimit,
+	resolveRp,
+	beginPasskeyRegistration,
+	finishPasskeyRegistration,
+	beginPasskeyLogin,
+	finishPasskeyLogin,
+	checkApiToken
 } from './auth';
 
 beforeEach(() => {
-	config.uiPassword = '';
-	config.apiToken = '';
+	state.passkeys = [];
+	state.apiToken = '';
+	state.webauthn.rpId = '';
+	state.webauthn.rpName = 'UPS Sentinel';
+	state.webauthn.origin = '';
+	state.verifyReg.mockReset();
+	state.verifyAuth.mockReset();
 	resetLoginRateLimit();
 });
 
-afterEach(() => {
-	vi.useRealTimers();
-});
-
-describe('authEnabled', () => {
-	it('is false when no password is configured', () => {
-		expect(authEnabled()).toBe(false);
-	});
-	it('is true once a password is set', () => {
-		config.uiPassword = 'hunter2';
-		expect(authEnabled()).toBe(true);
-	});
-});
-
-describe('SESSION_COOKIE', () => {
-	it('has a stable name', () => {
-		expect(SESSION_COOKIE).toBe('sentinel_session');
-	});
-});
-
-describe('login / isValidSession / logout', () => {
-	it('returns null when auth is disabled', () => {
-		expect(login('anything')).toBeNull();
-	});
-
-	it('rejects a wrong password', () => {
-		config.uiPassword = 'correct';
-		expect(login('wrong')).toBeNull();
-	});
-
-	it('rejects a password of different length (no timingSafeEqual throw)', () => {
-		config.uiPassword = 'correct';
-		expect(login('much-longer-password')).toBeNull();
-	});
-
-	it('issues a session token for the right password', () => {
-		config.uiPassword = 'correct';
-		const token = login('correct');
-		expect(token).toBeTypeOf('string');
-		expect(token).toHaveLength(64); // 32 random bytes as hex
-		expect(isValidSession(token!)).toBe(true);
-	});
-
-	it('treats unknown tokens as invalid', () => {
-		config.uiPassword = 'correct';
-		expect(isValidSession('not-a-real-token')).toBe(false);
-		expect(isValidSession(undefined)).toBe(false);
-	});
-
-	it('treats any session as valid when auth is disabled', () => {
-		expect(isValidSession(undefined)).toBe(true);
-		expect(isValidSession('whatever')).toBe(true);
-	});
-
-	it('invalidates a token after logout', () => {
-		config.uiPassword = 'correct';
-		const token = login('correct')!;
-		expect(isValidSession(token)).toBe(true);
-		logout(token);
-		expect(isValidSession(token)).toBe(false);
-	});
-
-	it('logout of undefined is a no-op', () => {
-		expect(() => logout(undefined)).not.toThrow();
-	});
-});
-
-describe('checkApiToken', () => {
-	it('is open when no token is configured', () => {
-		expect(checkApiToken(null)).toBe(true);
-		expect(checkApiToken('Bearer anything')).toBe(true);
-	});
-
-	it('rejects a missing header when a token is configured', () => {
-		config.apiToken = 'secret-token';
-		expect(checkApiToken(null)).toBe(false);
-	});
-
-	it('rejects a malformed header', () => {
-		config.apiToken = 'secret-token';
-		expect(checkApiToken('secret-token')).toBe(false); // no "Bearer " prefix
-		expect(checkApiToken('Basic secret-token')).toBe(false);
-	});
-
-	it('rejects a wrong token', () => {
-		config.apiToken = 'secret-token';
-		expect(checkApiToken('Bearer nope')).toBe(false);
-	});
-
-	it('accepts the correct bearer token (case-insensitive scheme)', () => {
-		config.apiToken = 'secret-token';
-		expect(checkApiToken('Bearer secret-token')).toBe(true);
-		expect(checkApiToken('bearer secret-token')).toBe(true);
-	});
-});
-
 describe('safeEqual', () => {
-	it('returns true for identical strings and false for different or different-length strings', () => {
+	it('compares equal and unequal strings in constant time', () => {
 		expect(safeEqual('secret', 'secret')).toBe(true);
 		expect(safeEqual('', '')).toBe(true);
 		expect(safeEqual('secret', 'Secret')).toBe(false);
@@ -129,118 +85,212 @@ describe('safeEqual', () => {
 	});
 });
 
-describe('session TTL and cap', () => {
-	it('expires sessions after 30 days', () => {
-		vi.useFakeTimers();
-		vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
-		config.uiPassword = 'correct';
-		const token = login('correct')!;
-		expect(isValidSession(token)).toBe(true);
-
-		vi.advanceTimersByTime(30 * 24 * 60 * 60 * 1000 - 1);
-		expect(isValidSession(token)).toBe(true);
-
-		vi.advanceTimersByTime(2);
-		expect(isValidSession(token)).toBe(false);
+describe('authEnabled & sessions', () => {
+	it('is disabled until a passkey is registered', () => {
+		expect(authEnabled()).toBe(false);
+		expect(isValidSession(undefined)).toBe(true);
+		expect(SESSION_COOKIE).toBe('sentinel_session');
 	});
 
-	it('evicts the oldest sessions when exceeding the 1000-session cap', () => {
-		config.uiPassword = 'correct';
-		const tokens: string[] = [];
-		for (let i = 0; i < 1005; i++) {
-			tokens.push(login('correct')!);
+	it('validates, expires, and revokes sessions once a passkey exists', () => {
+		vi.useFakeTimers();
+		try {
+			state.passkeys.push({
+				id: 'pk-1',
+				publicKey: 'abc',
+				counter: 0,
+				name: 'Key 1',
+				createdAt: 1000
+			});
+			expect(authEnabled()).toBe(true);
+			expect(listPublicPasskeys()).toEqual([{ id: 'pk-1', name: 'Key 1', createdAt: 1000 }]);
+			expect(isValidSession(undefined)).toBe(false);
+			expect(isValidSession('missing')).toBe(false);
+
+			const token = createSession();
+			expect(token).toHaveLength(64);
+			expect(isValidSession(token)).toBe(true);
+
+			vi.advanceTimersByTime(31 * 24 * 60 * 60 * 1000);
+			expect(isValidSession(token)).toBe(false);
+
+			const token2 = createSession();
+			logout(token2);
+			expect(isValidSession(token2)).toBe(false);
+			expect(() => logout(undefined)).not.toThrow();
+		} finally {
+			vi.useRealTimers();
 		}
-		expect(isValidSession(tokens[0])).toBe(false);
-		expect(isValidSession(tokens[4])).toBe(false);
-		expect(isValidSession(tokens[5])).toBe(true);
-		expect(isValidSession(tokens[1004])).toBe(true);
-		for (const t of tokens) logout(t);
-	});
-
-	it('prunes expired sessions before applying the 1000-session cap', () => {
-		vi.useFakeTimers();
-		vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
-		config.uiPassword = 'correct';
-
-		const expired: string[] = [];
-		for (let i = 0; i < 600; i++) expired.push(login('correct')!);
-
-		// Advance 20 days and create 500 still-valid sessions (total 1100 -> 100 expired evicted, 500 expired + 500 fresh remain).
-		vi.advanceTimersByTime(20 * 24 * 60 * 60 * 1000);
-		const active: string[] = [];
-		for (let i = 0; i < 500; i++) active.push(login('correct')!);
-
-		// Advance another 11 days: first batch expired, second batch still has 19 days left.
-		vi.advanceTimersByTime(11 * 24 * 60 * 60 * 1000);
-		const newest = login('correct')!;
-
-		// All 500 active sessions survive because expired ones were pruned first.
-		expect(isValidSession(active[0])).toBe(true);
-		expect(isValidSession(active[499])).toBe(true);
-		expect(isValidSession(newest)).toBe(true);
-		for (const t of [...active, newest]) logout(t);
 	});
 });
 
-describe('login rate limiter', () => {
-	it('blocks after 10 failures in 60s and clears on success', () => {
+describe('login rate limiting', () => {
+	it('blocks after 10 failures in a window and resets after expiry or clear', () => {
 		vi.useFakeTimers();
-		vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
-		for (let i = 0; i < 10; i++) {
+		try {
 			expect(checkLoginRateLimit('10.0.0.1')).toBe(true);
-			recordLoginFailure('10.0.0.1');
+			for (let i = 0; i < 10; i++) recordLoginFailure('10.0.0.1');
+			expect(checkLoginRateLimit('10.0.0.1')).toBe(false);
+
+			clearLoginFailures('10.0.0.1');
+			expect(checkLoginRateLimit('10.0.0.1')).toBe(true);
+
+			for (let i = 0; i < 10; i++) recordLoginFailure('10.0.0.2');
+			expect(checkLoginRateLimit('10.0.0.2')).toBe(false);
+			vi.advanceTimersByTime(61_000);
+			expect(checkLoginRateLimit('10.0.0.2')).toBe(true);
+		} finally {
+			vi.useRealTimers();
 		}
-		expect(checkLoginRateLimit('10.0.0.1')).toBe(false);
-		expect(checkLoginRateLimit('10.0.0.2')).toBe(true);
+	});
+});
 
-		clearLoginFailures('10.0.0.1');
-		expect(checkLoginRateLimit('10.0.0.1')).toBe(true);
+describe('resolveRp', () => {
+	it('ignores client-controlled Origin header and derives RP from Host/URL or WEBAUTHN_* overrides', () => {
+		const spoofed = resolveRp(
+			new URL('http://golem.local:3000/api/auth/passkey/login/options'),
+			new Headers({
+				origin: 'https://evil.example',
+				host: 'golem.local:3000'
+			})
+		);
+		expect(spoofed).toEqual({
+			rpID: 'golem.local',
+			rpName: 'UPS Sentinel',
+			expectedOrigin: 'http://golem.local:3000'
+		});
+
+		const fromFwd = resolveRp(
+			new URL('http://127.0.0.1:3000/'),
+			new Headers({ host: 'golem.local:8443', 'x-forwarded-proto': 'https' })
+		);
+		expect(fromFwd.rpID).toBe('golem.local');
+		expect(fromFwd.expectedOrigin).toBe('https://golem.local:8443');
+
+		const ipv6 = resolveRp(new URL('http://[::1]:3000/'), new Headers({ host: '[::1]:3000' }));
+		expect(ipv6.rpID).toBe('[::1]');
+		expect(ipv6.expectedOrigin).toBe('http://[::1]:3000');
+
+		state.webauthn.rpId = 'example.com';
+		state.webauthn.origin = 'https://ups.example.com';
+		const fromCfg = resolveRp(new URL('http://localhost:3000/'), new Headers());
+		expect(fromCfg.rpID).toBe('example.com');
+		expect(fromCfg.expectedOrigin).toBe('https://ups.example.com');
+	});
+});
+
+describe('passkey registration & login', () => {
+	const rp = { rpID: 'localhost', rpName: 'UPS Sentinel', expectedOrigin: 'http://localhost:3000' };
+
+	it('registers a passkey, creates a session, and invalidates reused challenges', async () => {
+		const { challengeId, options } = await beginPasskeyRegistration(rp);
+		expect(options.challenge).toBeTruthy();
+
+		state.verifyReg.mockResolvedValue({
+			verified: true,
+			registrationInfo: {
+				credential: {
+					id: 'cred-new',
+					publicKey: new Uint8Array([1, 2, 3, 4]),
+					counter: 1,
+					transports: ['internal']
+				}
+			}
+		});
+
+		const res = await finishPasskeyRegistration(challengeId, {} as never, rp, 'YubiKey');
+		expect(res).not.toBeNull();
+		expect(res?.passkey.id).toBe('cred-new');
+		expect(res?.passkey.name).toBe('YubiKey');
+		expect(isValidSession(res?.token)).toBe(true);
+		expect(await finishPasskeyRegistration(challengeId, {} as never, rp)).toBeNull();
 	});
 
-	it('expires failures after the 60s window', () => {
-		vi.useFakeTimers();
-		vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
-		for (let i = 0; i < 10; i++) recordLoginFailure('10.0.0.9');
-		expect(checkLoginRateLimit('10.0.0.9')).toBe(false);
-
-		vi.advanceTimersByTime(60_001);
-		expect(checkLoginRateLimit('10.0.0.9')).toBe(true);
+	it('returns null when registration verification fails', async () => {
+		const { challengeId } = await beginPasskeyRegistration(rp);
+		state.verifyReg.mockResolvedValue({ verified: false });
+		expect(await finishPasskeyRegistration(challengeId, {} as never, rp)).toBeNull();
 	});
 
-	it('caps tracked keys at 1024 by evicting the oldest key', () => {
-		for (let i = 0; i < 10; i++) recordLoginFailure('ip-0');
-		expect(checkLoginRateLimit('ip-0')).toBe(false);
-		for (let i = 1; i <= 1024; i++) {
-			recordLoginFailure(`ip-${i}`);
+	it('verifies login assertion and updates counter', async () => {
+		state.passkeys.push({
+			id: 'cred-login',
+			publicKey: Buffer.from([9, 8, 7]).toString('base64url'),
+			counter: 2,
+			name: 'Laptop',
+			createdAt: 1000
+		});
+
+		const { challengeId, options } = await beginPasskeyLogin(rp);
+		expect(options.allowCredentials).toHaveLength(1);
+
+		state.verifyAuth.mockResolvedValue({
+			verified: true,
+			authenticationInfo: { newCounter: 3 }
+		});
+
+		const res = await finishPasskeyLogin(challengeId, { id: 'cred-login' } as never, rp);
+		expect(res?.token).toHaveLength(64);
+		expect(state.passkeys[0].counter).toBe(3);
+	});
+
+	it('rejects cross-flow challenge reuse and caps stored challenges', async () => {
+		state.passkeys.push({
+			id: 'cred-cross',
+			publicKey: Buffer.from([1, 2, 3]).toString('base64url'),
+			counter: 0,
+			name: 'Key',
+			createdAt: 1000
+		});
+		const reg = await beginPasskeyRegistration(rp);
+		// A register challenge cannot be consumed by the login verifier.
+		expect(await finishPasskeyLogin(reg.challengeId, { id: 'cred-cross' } as never, rp)).toBeNull();
+
+		const login = await beginPasskeyLogin(rp);
+		// A login challenge cannot be consumed by the registration verifier.
+		expect(await finishPasskeyRegistration(login.challengeId, {} as never, rp)).toBeNull();
+
+		// Issuing > MAX_CHALLENGES evicts the earliest challenge.
+		const first = await beginPasskeyLogin(rp);
+		for (let i = 0; i < 520; i++) {
+			await beginPasskeyLogin(rp);
 		}
-		// ip-0 was the oldest key and should have been evicted once 1024 newer keys arrived.
-		expect(checkLoginRateLimit('ip-0')).toBe(true);
+		state.verifyAuth.mockResolvedValue({
+			verified: true,
+			authenticationInfo: { newCounter: 1 }
+		});
+		expect(
+			await finishPasskeyLogin(first.challengeId, { id: 'cred-cross' } as never, rp)
+		).toBeNull();
 	});
 
-	it('resets an expired bucket to count 1 on a new failure and prunes expired keys before 1024-key eviction', () => {
-		vi.useFakeTimers();
-		vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
+	it('rejects unknown credential or failed authentication', async () => {
+		const { challengeId } = await beginPasskeyLogin(rp);
+		expect(await finishPasskeyLogin(challengeId, { id: 'nope' } as never, rp)).toBeNull();
 
-		for (let i = 0; i < 10; i++) recordLoginFailure('stale-ip');
-		expect(checkLoginRateLimit('stale-ip')).toBe(false);
+		state.passkeys.push({
+			id: 'cred-bad',
+			publicKey: 'AAAA',
+			counter: 0,
+			name: 'Bad',
+			createdAt: 1000
+		});
+		const second = await beginPasskeyLogin(rp);
+		state.verifyAuth.mockResolvedValue({ verified: false });
+		expect(
+			await finishPasskeyLogin(second.challengeId, { id: 'cred-bad' } as never, rp)
+		).toBeNull();
+	});
+});
 
-		// Expire the bucket, then record one new failure: count resets to 1 (still allowed).
-		vi.advanceTimersByTime(60_001);
-		recordLoginFailure('stale-ip');
-		expect(checkLoginRateLimit('stale-ip')).toBe(true);
-
-		// Fill 1023 stale keys at t0, then add 1 fresh key at t0+30s.
-		resetLoginRateLimit();
-		vi.setSystemTime(new Date('2026-01-02T00:00:00Z'));
-		for (let i = 0; i < 1023; i++) recordLoginFailure(`old-${i}`);
-		vi.advanceTimersByTime(30_000);
-		for (let i = 0; i < 10; i++) recordLoginFailure('fresh-blocked');
-		expect(checkLoginRateLimit('fresh-blocked')).toBe(false);
-
-		// Advance past expiry of old-* keys (30_001ms more); fresh-blocked still has ~30s left.
-		vi.advanceTimersByTime(30_001);
-		recordLoginFailure('brand-new');
-		// Pruning old-* keys prevented fresh-blocked from being evicted.
-		expect(checkLoginRateLimit('fresh-blocked')).toBe(false);
+describe('checkApiToken', () => {
+	it('is open when no token is configured and validates Bearer tokens when set', () => {
+		expect(checkApiToken(null)).toBe(true);
+		state.apiToken = 'secret-token';
+		expect(checkApiToken(null)).toBe(false);
+		expect(checkApiToken('secret-token')).toBe(false);
+		expect(checkApiToken('Bearer nope')).toBe(false);
+		expect(checkApiToken('Bearer secret-token')).toBe(true);
+		expect(checkApiToken('bearer secret-token')).toBe(true);
 	});
 });

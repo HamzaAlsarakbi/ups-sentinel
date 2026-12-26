@@ -33,8 +33,12 @@ export const config = {
 	dataDir: str('DATA_DIR', path.join(process.cwd(), 'data')),
 	/** How often to poll the UPS, in ms. */
 	pollIntervalMs: int('POLL_INTERVAL_MS', 3000, 500),
-	/** Optional dashboard password. Empty = no auth (open, homelab default). */
-	uiPassword: str('SENTINEL_PASSWORD', ''),
+	/** WebAuthn relying-party overrides (optional; derived from request origin when empty). */
+	webauthn: {
+		rpId: str('WEBAUTHN_RP_ID', ''),
+		rpName: str('WEBAUTHN_RP_NAME', 'UPS Sentinel'),
+		origin: str('WEBAUTHN_ORIGIN', '')
+	},
 	/** Bearer token required for the NUT event hook (/api/ups/event). */
 	apiToken: str('SENTINEL_API_TOKEN', ''),
 	/**

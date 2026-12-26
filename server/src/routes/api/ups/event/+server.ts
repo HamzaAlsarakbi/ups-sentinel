@@ -3,6 +3,16 @@ import type { RequestHandler } from './$types';
 import { checkApiToken } from '$lib/server/auth';
 import { bus } from '$lib/server/events';
 import { pollNow } from '$lib/server/ups';
+import { tryReadJsonObject } from '$lib/server/http';
+
+function sanitizeLogText(value: unknown, maxLen: number): string {
+	if (typeof value !== 'string') return '';
+	return value
+		.replace(/[\r\n\t]+/g, ' ')
+		.replace(/\p{Cc}/gu, '')
+		.trim()
+		.slice(0, maxLen);
+}
 
 /**
  * Ingress for NUT's upsmon NOTIFYCMD hook. Body: { "type": "ONBATT" | "LOWBATT" | ... }.
@@ -14,9 +24,13 @@ export const POST: RequestHandler = async ({ request }) => {
 	if (!checkApiToken(request.headers.get('authorization'))) {
 		throw error(401, 'invalid api token');
 	}
-	const body = await request.json().catch(() => ({}));
-	const type = typeof body.type === 'string' ? body.type : 'UNKNOWN';
-	bus.log('info', `NUT event received: ${type}`);
+	const body = await tryReadJsonObject(request);
+	const type = sanitizeLogText(body.type, 64) || 'UNKNOWN';
+	const message = sanitizeLogText(body.message, 200);
+	bus.log(
+		'info',
+		message ? `NUT event received: ${type} (${message})` : `NUT event received: ${type}`
+	);
 	await pollNow();
 	return json({ ok: true });
 };

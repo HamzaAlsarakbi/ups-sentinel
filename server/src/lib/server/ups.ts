@@ -1,7 +1,8 @@
 import { config } from './config';
+import { authEnabled } from './auth';
 import { bus } from './events';
 import * as nut from './nut';
-import { getClients, getSettings } from './store';
+import { getClients, getSettings, sanitizeClient } from './store';
 import { refreshReachability, statusOf } from './clients';
 import { evaluate, getPolicyState } from './policy';
 import type { SentinelState, UpsCapabilities, UpsSnapshot } from '$lib/types';
@@ -46,8 +47,11 @@ const target: nut.NutTarget = {
 
 let snapshot: UpsSnapshot | null = null;
 let capabilities: UpsCapabilities | null = null;
-let timer: ReturnType<typeof setInterval> | null = null;
-let capsAttempted = false;
+let timer: ReturnType<typeof setTimeout> | null = null;
+let running = false;
+let capErrorLogged = false;
+let inFlightPoll: Promise<void> | null = null;
+let repollRequested = false;
 
 export function getSnapshot(): UpsSnapshot | null {
 	return snapshot;
@@ -59,7 +63,7 @@ export function getCapabilities(): UpsCapabilities | null {
 
 export function buildState(): SentinelState {
 	const clients = getClients()
-		.map((c) => ({ ...c, status: statusOf(c) }))
+		.map((c) => ({ ...sanitizeClient(c), status: statusOf(c) }))
 		.sort((a, b) => a.shutdownOrder - b.shutdownOrder || a.name.localeCompare(b.name));
 	return {
 		ups: snapshot,
@@ -71,21 +75,24 @@ export function buildState(): SentinelState {
 	};
 }
 
-function publish() {
+export function publishState(): void {
 	bus.publishState(buildState());
 }
 
 async function loadCapabilities() {
-	if (capsAttempted && capabilities) return;
-	capsAttempted = true;
+	if (capabilities) return;
 	try {
 		capabilities = await nut.readCapabilities(target, config.nut.ups);
+		capErrorLogged = false;
 	} catch (err) {
-		bus.log('warn', `Could not read UPS capabilities: ${(err as Error).message}`);
+		if (!capErrorLogged) {
+			capErrorLogged = true;
+			bus.log('warn', `Could not read UPS capabilities: ${(err as Error).message}`);
+		}
 	}
 }
 
-async function poll() {
+async function doPoll() {
 	try {
 		const vars = await nut.readVars(target, config.nut.ups);
 		snapshot = buildSnapshot(vars);
@@ -123,7 +130,32 @@ async function poll() {
 	}
 
 	if (snapshot) evaluate(snapshot);
-	publish();
+	publishState();
+}
+
+function poll(): Promise<void> {
+	if (inFlightPoll) {
+		repollRequested = true;
+		return inFlightPoll;
+	}
+	inFlightPoll = (async () => {
+		do {
+			repollRequested = false;
+			await doPoll();
+		} while (repollRequested);
+	})().finally(() => {
+		inFlightPoll = null;
+	});
+	return inFlightPoll;
+}
+
+function scheduleNext() {
+	if (!running) return;
+	timer = setTimeout(() => {
+		timer = null;
+		void poll().finally(() => scheduleNext());
+	}, config.pollIntervalMs);
+	timer.unref?.();
 }
 
 /** Force an immediate poll (used by the NUT event hook for low latency). */
@@ -132,19 +164,43 @@ export async function pollNow() {
 }
 
 export function start() {
-	if (timer) return;
+	if (running) return;
+	running = true;
 	bus.log(
 		'info',
 		`Starting UPS poller (NUT ${config.nut.host}:${config.nut.port} ups=${config.nut.ups})`
 	);
-	void poll();
-	timer = setInterval(() => void poll(), config.pollIntervalMs);
+	if (authEnabled() && !config.apiToken) {
+		bus.log(
+			'warn',
+			'Dashboard password is set but SENTINEL_API_TOKEN is empty; /api/ups/event is unauthenticated'
+		);
+	}
+	bus.on?.('policy-changed', publishState);
+	process.once('sveltekit:shutdown', stop);
+	void poll().finally(() => scheduleNext());
+}
+
+export function stop() {
+	running = false;
+	if (timer) {
+		clearTimeout(timer);
+		timer = null;
+	}
+	bus.off?.('policy-changed', publishState);
 }
 
 // ---- Control operations ----
 
+async function requireCapabilities(): Promise<UpsCapabilities> {
+	if (!capabilities) await loadCapabilities();
+	if (!capabilities) throw new Error('UPS capabilities are not available');
+	return capabilities;
+}
+
 export async function runControlCommand(command: string): Promise<void> {
-	if (capabilities && !capabilities.commands.includes(command)) {
+	const caps = await requireCapabilities();
+	if (!caps.commands.includes(command)) {
 		throw new Error(`Command not supported by this UPS: ${command}`);
 	}
 	await nut.runCommand(target, config.nut.ups, command);
@@ -153,7 +209,8 @@ export async function runControlCommand(command: string): Promise<void> {
 }
 
 export async function setControlVariable(name: string, value: string): Promise<void> {
-	if (capabilities && !capabilities.rw.some((v) => v.name === name)) {
+	const caps = await requireCapabilities();
+	if (!caps.rw.some((v) => v.name === name)) {
 		throw new Error(`Variable not settable on this UPS: ${name}`);
 	}
 	await nut.setVariable(target, config.nut.ups, name, value);

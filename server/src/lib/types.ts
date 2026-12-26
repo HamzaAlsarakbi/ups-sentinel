@@ -54,6 +54,8 @@ export interface Client {
 	notes: string;
 }
 
+export type PublicClient = Omit<Client, 'agentToken'> & { hasAgentToken: boolean };
+
 export type ClientHealth = 'online' | 'offline' | 'unknown';
 
 export interface ClientStatus {
@@ -91,7 +93,7 @@ export interface LogEntry {
 export interface SentinelState {
 	ups: UpsSnapshot | null;
 	capabilities: UpsCapabilities | null;
-	clients: Array<Client & { status: ClientStatus }>;
+	clients: Array<PublicClient & { status: ClientStatus }>;
 	settings: Settings;
 	policy: {
 		onBatterySince: number | null;

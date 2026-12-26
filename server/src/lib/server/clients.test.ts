@@ -34,7 +34,15 @@ vi.mock('node:net', () => {
 	return { default: { Socket: FakeNetSocket } };
 });
 
-import { recordHeartbeat, statusOf, refreshReachability, wake, shutdown, ping } from './clients';
+import {
+	recordHeartbeat,
+	statusOf,
+	refreshReachability,
+	wake,
+	shutdown,
+	ping,
+	removeClientStatus
+} from './clients';
 
 function mkClient(over: Partial<Client> = {}): Client {
 	return {
@@ -72,20 +80,68 @@ describe('recordHeartbeat', () => {
 		expect(recordHeartbeat(c.id, 'wrong')).toBe(false);
 	});
 
-	it('accepts a correct token and marks the client online', () => {
+	it('accepts a correct token and marks the client online and reachable', () => {
 		const c = mkClient();
 		getClient.mockReturnValue(c);
 		expect(recordHeartbeat(c.id, 'tok', '1.2.3')).toBe(true);
 		const status = statusOf(c);
 		expect(status.health).toBe('online');
+		expect(status.reachable).toBe(true);
 		expect(status.agentVersion).toBe('1.2.3');
 		expect(status.lastHeartbeat).toBeTypeOf('number');
+	});
+
+	it('rejects different-length tokens without throwing', () => {
+		const c = mkClient({ agentToken: 'short' });
+		getClient.mockReturnValue(c);
+		expect(recordHeartbeat(c.id, 'much-longer-token')).toBe(false);
 	});
 });
 
 describe('statusOf', () => {
-	it('is unknown for a client with no heartbeat and no reachability', () => {
+	it('is unknown for a client with no heartbeat and no probe', () => {
 		expect(statusOf(mkClient()).health).toBe('unknown');
+	});
+
+	it('transitions online -> offline after heartbeat expires or probe fails, while IP-less stays unknown', async () => {
+		vi.useFakeTimers();
+		try {
+			const c = mkClient();
+			getClient.mockReturnValue(c);
+			recordHeartbeat(c.id, 'tok');
+			expect(statusOf(c).health).toBe('online');
+
+			vi.advanceTimersByTime(46_000);
+			netState.probeResult = 'timeout';
+			getClients.mockReturnValue([c]);
+			await refreshReachability();
+			expect(statusOf(c).health).toBe('offline');
+
+			// Never seen via heartbeat, probed unreachable -> offline
+			const c2 = mkClient({ ip: '10.0.0.22' });
+			netState.probeResult = 'error';
+			getClients.mockReturnValue([c2]);
+			await refreshReachability();
+			expect(statusOf(c2).health).toBe('offline');
+
+			// IP-less client stays unknown even after refreshReachability
+			const c3 = mkClient({ ip: '' });
+			getClients.mockReturnValue([c3]);
+			await refreshReachability();
+			expect(statusOf(c3).health).toBe('unknown');
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('removeClientStatus clears tracked state back to unknown', () => {
+		const c = mkClient();
+		getClient.mockReturnValue(c);
+		recordHeartbeat(c.id, 'tok', '1.0.0');
+		expect(statusOf(c).health).toBe('online');
+		removeClientStatus(c.id);
+		expect(statusOf(c).health).toBe('unknown');
+		expect(statusOf(c).lastHeartbeat).toBeNull();
 	});
 });
 
@@ -229,5 +285,25 @@ describe('ping', () => {
 		const r = await ping(mkClient());
 		expect(r.ok).toBe(false);
 		expect(r.error).toBe('timed out');
+	});
+
+	it('brackets IPv6 hosts and rejects malformed host/port in shutdown and ping', async () => {
+		const fetchMock = vi.fn().mockResolvedValue({
+			ok: true,
+			status: 200,
+			json: async () => ({ status: 'ok', version: '1.0.0', hostname: 'v6' }),
+			body: { cancel: vi.fn().mockResolvedValue(undefined) }
+		});
+		vi.stubGlobal('fetch', fetchMock);
+		const v6 = mkClient({ ip: '::1', agentPort: 8765 });
+		await shutdown(v6);
+		expect(fetchMock).toHaveBeenCalledWith('http://[::1]:8765/shutdown', expect.anything());
+		await ping(v6);
+		expect(fetchMock).toHaveBeenCalledWith('http://[::1]:8765/status', expect.anything());
+
+		await expect(shutdown(mkClient({ ip: '10.0.0.1/evil' }))).rejects.toThrow(/invalid/i);
+		await expect(ping(mkClient({ ip: 'user@10.0.0.1' }))).rejects.toThrow(/invalid/i);
+		await expect(shutdown(mkClient({ agentPort: 70000 }))).rejects.toThrow(/invalid/i);
+		await expect(ping(mkClient({ agentPort: 0 }))).rejects.toThrow(/invalid/i);
 	});
 });

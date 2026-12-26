@@ -21,6 +21,8 @@ const state: PolicyState = {
 	message: 'On line power'
 };
 
+let sequenceAbort: AbortController | null = null;
+
 export function getPolicyState() {
 	return {
 		onBatterySince: state.onBatterySince,
@@ -30,14 +32,30 @@ export function getPolicyState() {
 	};
 }
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+function interruptibleSleep(ms: number, signal: AbortSignal): Promise<boolean> {
+	if (signal.aborted) return Promise.resolve(false);
+	return new Promise((resolve) => {
+		const onAbort = () => {
+			clearTimeout(timer);
+			resolve(false);
+		};
+		const timer = setTimeout(() => {
+			signal.removeEventListener('abort', onAbort);
+			resolve(true);
+		}, ms);
+		signal.addEventListener('abort', onAbort, { once: true });
+	});
+}
 
 async function runSequence(reason: string) {
 	if (state.sequenceRunning) return;
+	const ac = new AbortController();
+	sequenceAbort = ac;
 	state.sequenceRunning = true;
 	state.triggered = true;
 	state.message = `Shutting down clients (${reason})`;
 	bus.log('warn', `Auto-shutdown triggered: ${reason}`);
+	bus.emit?.('policy-changed');
 
 	const settings = getSettings();
 	const clients = getClients()
@@ -45,12 +63,26 @@ async function runSequence(reason: string) {
 		.sort((a, b) => a.shutdownOrder - b.shutdownOrder);
 
 	for (const client of clients) {
+		if (ac.signal.aborted) break;
 		try {
 			await shutdown(client);
 		} catch {
 			// shutdown() already logged the failure; continue with the rest.
 		}
-		if (client.shutdownDelaySec > 0) await sleep(client.shutdownDelaySec * 1000);
+		if (ac.signal.aborted) break;
+		if (client.shutdownDelaySec > 0) {
+			const completed = await interruptibleSleep(client.shutdownDelaySec * 1000, ac.signal);
+			if (!completed) break;
+		}
+	}
+
+	if (ac.signal.aborted) {
+		bus.log('info', 'Client shutdown sequence aborted — power restored');
+		state.sequenceRunning = false;
+		if (sequenceAbort === ac) sequenceAbort = null;
+		state.message = 'On line power';
+		bus.emit?.('policy-changed');
+		return;
 	}
 
 	bus.log('info', 'Client shutdown sequence complete');
@@ -71,6 +103,8 @@ async function runSequence(reason: string) {
 
 	state.message = `Shutdown sequence finished (${reason})`;
 	state.sequenceRunning = false;
+	if (sequenceAbort === ac) sequenceAbort = null;
+	bus.emit?.('policy-changed');
 }
 
 /** Called on every poll with the latest UPS snapshot. */
@@ -124,14 +158,19 @@ export function evaluate(snapshot: UpsSnapshot) {
 				void runSequence(reason);
 			}
 		}
-	} else {
-		// On line power.
+	} else if (snapshot.online) {
+		// Explicit return to line power.
+		if (state.sequenceRunning && sequenceAbort) {
+			sequenceAbort.abort();
+		}
 		if (state.onBatterySince !== null) {
 			bus.log('info', 'Power restored — UPS back on line');
 		}
 		state.onBatterySince = null;
 		state.triggered = false;
 		state.nextActionAt = null;
-		if (!state.sequenceRunning) state.message = 'On line power';
+		state.message = 'On line power';
 	}
+	// If reachable but neither onBattery nor online (indeterminate status),
+	// preserve onBatterySince and avoid falsely treating power as restored.
 }

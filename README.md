@@ -1,177 +1,145 @@
-# 🔋 UPS Sentinel
+# UPS Sentinel
 
-Self-hosted UPS monitoring **and** client power orchestration. Sentinel watches a
-USB-connected UPS via [NUT](https://networkupstools.org/), and when the power goes
-out it gracefully shuts down the other machines running off that UPS to preserve
-the battery. A web dashboard shows live UPS status, lets you control the UPS over
-USB, and lets you power your machines **on** (Wake-on-LAN) and **off** (a small
-agent) on demand.
+Self-hosted UPS monitoring and client power orchestration. Sentinel watches a USB-connected UPS via [NUT](https://networkupstools.org/), and when line power fails it gracefully shuts down the other machines running off that UPS to preserve the battery. A web dashboard shows live UPS metrics, lets you control the UPS over USB, and lets you power your machines on (Wake-on-LAN) and off (a small Go agent) on demand.
 
-> Built for a CyberPower **CP1500PFCLCDa** (USB `0764:0601`) on a Linux host, but
-> works with any [NUT-supported UPS](https://networkupstools.org/stable-hcl.html).
+> Built for a CyberPower **CP1500PFCLCDa** (USB `0764:0601`) on a Linux host, and compatible with any [NUT-supported UPS](https://networkupstools.org/stable-hcl.html).
 
-## Status & notes
+## Status and notes
 
-- **Hardware:** the unit this was built and tested against reports itself as
-  **CP1500PFCLCDa** (`0764:0601`) — its `usb.ids` label is "PR1500LCDRT2U". Its
-  control surface was probed live; see [`docs/HARDWARE.md`](docs/HARDWARE.md). If
-  you connect a different model, the dashboard auto-adapts: it only shows controls
-  that model actually reports via `upscmd -l` / `upsrw -l`.
-- **⚠ `load.off` cuts power to the entire UPS** (this model has a single load
-  bank, no switchable outlet groups), so it's guarded behind a confirmation.
-- **Verified working:** server type-checks + builds clean; the Go agent vets and
-  cross-compiles (amd64/arm64); the full agent↔server path (heartbeat → online,
-  server-triggered shutdown, token rejection) was integration-tested.
-- **Not yet done:** the live deployment on the UPS host itself (installing NUT on
-  the host needs interactive `sudo`). See [Deploying on the UPS host](#deploying-on-the-ups-host)
-  below and [`docs/SETUP.md`](docs/SETUP.md).
+- **Hardware.** The unit tested during development reports itself as `CP1500PFCLCDa` (`0764:0601`), labeled "PR1500LCDRT2U" in `usb.ids`. Its capabilities were probed live; see [`docs/HARDWARE.md`](docs/HARDWARE.md). For other models, the dashboard adapts to what `upscmd -l` and `upsrw -l` report.
+- **Master load warning.** `load.off` cuts power to the entire UPS on single-bank models like the CP1500PFCLCDa, so the dashboard requires confirmation before sending it.
+- **Verified checks.** The server type-checks (`pnpm check`), passes its unit test suite with coverage (`pnpm test:coverage`), and builds cleanly (`pnpm build`). The Go agent passes `go vet`, `go test -race`, and static `CGO_ENABLED=0` cross-compiles for `linux/amd64`, `linux/arm64`, and `linux/arm` (`GOARM=7`).
+- **Raspberry Pi support.** CI publishes multi-arch server container images for `linux/amd64` and `linux/arm64` (64-bit Raspberry Pi OS). The Go agent builds statically for `amd64`, `arm64`, and 32-bit `armv7` Raspberry Pi hosts. Because Raspberry Pi boards lack hardware Wake-on-LAN, clients can be registered with an IP address and an empty MAC address.
 
 ## Features
 
-- **Live UPS dashboard** — battery %, runtime, load/watts, input/output voltage,
-  status (on line / on battery / low battery), pushed in real time over SSE.
-- **Automatic shutdown on battery** — configurable policy: grace period, trigger
-  on low-battery, charge-% threshold, runtime threshold. Clients are shut down in
-  a defined **order with per-machine delays**.
-- **UPS control over USB** — beeper mute/disable, battery self-test (quick/deep),
-  settable low-battery thresholds and shutdown/start delays, and (guarded) master
-  load on/off. Only the controls your specific UPS actually supports are shown.
-- **Machine management** — manually register machines; **wake** them with
-  Wake-on-LAN magic packets and **shut them down** via an authenticated agent.
-- **Live machine status** — agents send heartbeats; agentless machines fall back
-  to a TCP reachability probe.
-- **Optional dashboard password** and **token-authenticated** machine endpoints.
+- **Live UPS dashboard.** Battery charge, runtime left, load and estimated watts, input/output/battery voltage, and status (`OL`, `OB`, `LB`), pushed over Server-Sent Events (SSE).
+- **Automatic shutdown on battery.** Configurable grace period, low-battery trigger, charge-percent threshold, and runtime threshold. Enabled clients shut down in ascending order with per-machine delays. If line power (`OL`) returns during an inter-client delay, Sentinel aborts remaining shutdowns and skips `SELF_SHUTDOWN_CMD`.
+- **UPS control over USB.** Beeper mute/disable/enable, quick and deep battery self-tests, settable low-battery thresholds and shutdown/start delays, and guarded master load on/off.
+- **Machine management.** Register machines with MAC and/or IP, reveal and copy a machine's Agent ID from the Edit dialog, test live connectivity with the manual **Ping** button (`GET /status`), wake machines with Wake-on-LAN, and shut them down via the authenticated agent.
+- **Live machine status.** Agents send periodic heartbeats; machines without heartbeats fall back to TCP reachability probes against the agent port.
+- **Security controls.** Optional password-protected dashboard with 30-day sessions and per-IP login rate limiting, redacted `agentToken` storage in API/SSE responses, bearer token auth on the NUT event hook, and per-client tokens for heartbeats and shutdowns.
 
 ## Architecture
 
 ```
-                          ┌─────────────────────────── host: golem ───────────────────────────┐
-   USB (CP1500PFCLCDa)    │                                                                     │
-   ──────────────────────┼──▶ NUT (usbhid-ups + upsd:3493)                                     │
-                          │        │  ▲                                                          │
-                          │  status│  │ upsmon NOTIFYCMD (ONBATT/LOWBATT/ONLINE)                 │
-                          │        ▼  │                                                          │
-                          │   ┌────────────────────┐   SSE    ┌──────────────┐                  │
-                          │   │  Sentinel server   │─────────▶│   browser    │ dashboard        │
-                          │   │  (SvelteKit/Node)  │◀─────────│              │                  │
-                          │   └────────────────────┘  actions └──────────────┘                  │
-                          └───────│──────────────────────────│──────────────────────────────────┘
-                       WoL magic  │                          │ HTTP + bearer token
-                       packet ────▼──────────┐               ▼
-                              ┌───────────────┴───┐   ┌───────────────────┐
-                              │  client machine   │   │  client machine   │  ...
-                              │  (BIOS WoL)       │   │  ups-sentinel-    │
-                              │                   │   │  agent (shutdown  │
-                              │                   │   │  + heartbeat)     │
-                              └───────────────────┘   └───────────────────┘
+                          +--------------------------- host: golem ---------------------------+
+   USB (CP1500PFCLCDa)    |                                                                   |
+   -----------------------+--> NUT (usbhid-ups + upsd:3493)                                   |
+                          |        |  ^                                                       |
+                          |  status|  | upsmon NOTIFYCMD (ONBATT/LOWBATT/ONLINE)              |
+                          |        v  |                                                       |
+                          |   +--------------------+   SSE    +--------------+                |
+                          |   |  Sentinel server   |--------->|   browser    | dashboard      |
+                          |   |  (SvelteKit/Node)  |<---------|              |                |
+                          |   +--------------------+  actions +--------------+                |
+                          +-------|--------------------------|--------------------------------+
+                       WoL magic  |                          | HTTP (shutdown / ping / heartbeat)
+                       packet ----v----------+               v
+                              +--------------+----+   +-------------------+
+                              |  client machine   |   |  client machine   |  ...
+                              |  (BIOS WoL)       |   |  ups-sentinel-    |
+                              |                   |   |  agent (shutdown  |
+                              |                   |   |  + heartbeat)     |
+                              +-------------------+   +-------------------+
 ```
 
-NUT owns the hard part (the UPS driver/protocol). Sentinel reads from it, drives a
-dashboard, and orchestrates cross-machine power actions — including the things NUT
-alone can't do, like a dashboard-triggered "turn this one machine on/off now".
+NUT handles the UPS driver and USB protocol. Sentinel polls NUT, serves the dashboard, and coordinates cross-machine power actions.
 
-See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the full design and the
-rationale (why agents instead of NUT secondaries, etc.).
+See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the full design and security details.
 
 ## Repository layout
 
-| Path | What |
-|------|------|
-| `server/` | SvelteKit + TypeScript dashboard and API (runs on the UPS host) |
-| `agent/`  | Tiny Go agent for client machines (shutdown endpoint + heartbeat) |
-| `deploy/` | Docker Compose, systemd units, NUT config samples, the upsmon hook |
-| `docs/`   | Architecture, hardware notes, and the full setup guide |
+| Path | Contents |
+|------|----------|
+| `server/` | SvelteKit and TypeScript dashboard and API (runs on the UPS host) |
+| `agent/` | Go client daemon (authenticated shutdown, heartbeat, and `/status` endpoint) |
+| `deploy/` | Docker Compose files, systemd units, NUT config samples, and the upsmon notify hook |
+| `docs/` | Architecture, hardware probe notes, and full setup guide |
 
 ## Quick start
 
 ### 1. Set up NUT on the UPS host
 
 ```bash
-sudo apt install nut                      # Debian/Ubuntu
+sudo apt install nut curl                 # Debian / Ubuntu / Raspberry Pi OS
 # Copy and edit the samples in deploy/nut/ into /etc/nut/, then:
 sudo upsdrvctl start
 sudo systemctl enable --now nut-server nut-monitor
-upsc cyberpower                           # confirm you see live values
+upsc cyberpower                           # confirm live values
 ```
 
-Full, copy-pasteable steps are in [`docs/SETUP.md`](docs/SETUP.md).
+Full copy-pasteable steps are in [`docs/SETUP.md`](docs/SETUP.md).
 
 ### 2. Run the Sentinel server (Docker)
 
 ```bash
 cd deploy
 cp sentinel.env.example sentinel.env      # edit NUT_*, set SENTINEL_API_TOKEN
-docker compose up -d --build
+docker compose pull && docker compose up -d
 # dashboard on http://<host>:3000
 ```
 
-Or without Docker: `cd server && pnpm install && pnpm build && node build`
-(see the systemd unit in `deploy/systemd/`).
+To build locally instead of pulling the GHCR image, include the build override file:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
+```
+
+Or without Docker (Node.js 24 LTS or 22.12+): `cd server && pnpm install --frozen-lockfile && pnpm build && pnpm prune --prod && node build` (see `deploy/systemd/ups-sentinel-server.service`).
 
 ### 3. Install the agent on each client machine
 
 ```bash
-sudo ./deploy/agent-install.sh            # builds + installs the systemd service
+sudo ./deploy/agent-install.sh            # builds static binary + installs systemd service
 sudoedit /etc/ups-sentinel-agent.env      # set AGENT_TOKEN + AGENT_SERVER
 sudo systemctl enable --now ups-sentinel-agent
 ```
 
-Then add the machine in the dashboard (same token), copy its id into `AGENT_ID`,
-and restart the agent. Power-on via Wake-on-LAN needs WoL enabled in the client's
-BIOS/UEFI.
+Add the machine in the dashboard with the same token, re-open it in **Edit** to reveal and copy its **Agent ID** into `AGENT_ID`, and restart `ups-sentinel-agent`. Use the **Ping** button in the dashboard to confirm reachability immediately. Power-on via Wake-on-LAN requires WoL enabled in the client's BIOS/UEFI (omit MAC for Raspberry Pi clients without WoL).
 
 ## Deploying on the UPS host
 
-This is the go-live checklist for the host with the UPS cable (the only step that
-needs interactive `sudo`):
-
 ```bash
-# 1. Install NUT and wire it up to the UPS
-sudo apt install nut
+# 1. Install NUT and curl, then wire up the UPS
+sudo apt install nut curl
 sudo cp deploy/nut/ups.conf.sample    /etc/nut/ups.conf
 sudo cp deploy/nut/nut.conf.sample    /etc/nut/nut.conf
 sudo cp deploy/nut/upsd.conf.sample   /etc/nut/upsd.conf
-sudo cp deploy/nut/upsd.users.sample  /etc/nut/upsd.users   # then CHANGE passwords
-sudo cp deploy/nut/upsmon.conf.sample /etc/nut/upsmon.conf  # set the upsmon password
-sudo cp deploy/nut/sentinel-notify.sh /etc/nut/ && sudo chmod +x /etc/nut/sentinel-notify.sh
-sudo chown root:nut /etc/nut/upsd.users && sudo chmod 640 /etc/nut/upsd.users
+sudo cp deploy/nut/upsd.users.sample  /etc/nut/upsd.users   # change passwords
+sudo cp deploy/nut/upsmon.conf.sample /etc/nut/upsmon.conf  # set upsmon password
+sudo cp deploy/nut/sentinel-notify.sh /etc/nut/ && sudo chmod 755 /etc/nut/sentinel-notify.sh
+sudo chown root:nut /etc/nut/upsd.users /etc/nut/upsmon.conf
+sudo chmod 640 /etc/nut/upsd.users /etc/nut/upsmon.conf
 sudo systemctl enable --now nut-server nut-monitor
 upsc cyberpower            # confirm live values
 
-# 2. Tell the NUT hook where Sentinel is
+# 2. Configure the NUT notify hook
 printf 'SENTINEL_URL=http://127.0.0.1:3000\nSENTINEL_API_TOKEN=<token>\n' \
-  | sudo tee /etc/nut/sentinel-notify.env
+  | sudo tee /etc/nut/sentinel-notify.env >/dev/null
+sudo chown root:nut /etc/nut/sentinel-notify.env
+sudo chmod 640 /etc/nut/sentinel-notify.env
 
-# 3. Bring up the server (host networking lets it reach NUT + send WoL + reach agents)
-cd deploy && cp sentinel.env.example sentinel.env   # set NUT_UPS/NUT_USER/NUT_PASS + SENTINEL_API_TOKEN
-docker compose up -d --build
+# 3. Start the server (host networking reaches NUT, sends WoL, and talks to agents)
+cd deploy && cp sentinel.env.example sentinel.env   # set NUT_*, SENTINEL_API_TOKEN
+docker compose pull && docker compose up -d
 ```
 
-> The probed CyberPower **CP1500PFCLCDa** works as the `nut` user on a host
-> install (the packaged udev rules grant USB access) — `user = root` is only
-> needed inside containers. Details and the probe transcript are in
-> [`docs/HARDWARE.md`](docs/HARDWARE.md); the full walkthrough is in
-> [`docs/SETUP.md`](docs/SETUP.md).
+> On Ubuntu 24.04, Debian, and Raspberry Pi OS, `apt install nut` ships udev rules that grant the `nut` user USB access. `user = root` is only needed inside a NUT container. See [`docs/HARDWARE.md`](docs/HARDWARE.md) and [`docs/SETUP.md`](docs/SETUP.md).
 
 ## Configuration
 
-Server env vars (see `deploy/sentinel.env.example`): `NUT_HOST`, `NUT_PORT`,
-`NUT_UPS`, `NUT_USER`, `NUT_PASS`, `PORT`, `DATA_DIR`, `POLL_INTERVAL_MS`,
-`SENTINEL_PASSWORD`, `SENTINEL_API_TOKEN`, `SELF_SHUTDOWN_CMD`.
+Server env vars (see [`deploy/sentinel.env.example`](deploy/sentinel.env.example)): `NUT_HOST`, `NUT_PORT`, `NUT_UPS`, `NUT_USER`, `NUT_PASS`, `PORT`, `HOST`, `DATA_DIR`, `POLL_INTERVAL_MS`, `HEARTBEAT_TIMEOUT_MS`, `SENTINEL_PASSWORD`, `SENTINEL_API_TOKEN`, `COOKIE_SECURE`, `SELF_SHUTDOWN_CMD`.
 
-Agent env vars (see `deploy/agent-env.example`): `AGENT_LISTEN`, `AGENT_TOKEN`,
-`AGENT_SERVER`, `AGENT_ID`, `AGENT_SHUTDOWN_CMD`, `AGENT_HEARTBEAT`.
+Agent env vars (see [`deploy/agent-env.example`](deploy/agent-env.example)): `AGENT_LISTEN`, `AGENT_TOKEN`, `AGENT_SERVER`, `AGENT_ID`, `AGENT_SHUTDOWN_CMD`, `AGENT_HEARTBEAT`, `AGENT_DRY_RUN`.
 
 ## Security notes
 
-- The shutdown endpoint on each agent requires a per-machine bearer token. Keep
-  agents on a trusted LAN; don't expose them to the internet.
-- Wake-on-LAN has no authentication by design — the worst case is an unwanted
-  power-on. WoL only works within one broadcast domain unless your routers forward
-  directed broadcasts (set a per-machine broadcast address for cross-subnet).
-- Set `SENTINEL_PASSWORD` to gate the dashboard and `SENTINEL_API_TOKEN` for the
-  NUT hook + heartbeat endpoints.
+- Each agent's `POST /shutdown` endpoint requires its per-machine `AGENT_TOKEN` in `Authorization: Bearer <token>`. Keep agents on a trusted LAN and do not expose them to the internet.
+- `SENTINEL_API_TOKEN` protects the NUT event hook (`POST /api/ups/event`) only. Client heartbeats (`POST /api/clients/heartbeat`) authenticate with each machine's per-client `AGENT_TOKEN` in the JSON body.
+- Wake-on-LAN has no authentication by protocol; the worst case is an unwanted power-on. WoL operates within one broadcast domain unless routers forward directed broadcasts (configure a per-machine `broadcastAddr` for cross-subnet wakeups).
+- Set `SENTINEL_PASSWORD` to require login on the dashboard. Leave `COOKIE_SECURE` unset/false on plain-HTTP LANs, and set `COOKIE_SECURE=true` behind HTTPS.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE).

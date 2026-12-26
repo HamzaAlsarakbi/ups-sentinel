@@ -3,6 +3,9 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 // Capture packets handed to socket.send and let tests steer success/failure.
 const sent: Array<{ buf: Buffer; port: number; address: string }> = [];
 let sendError: Error | null = null;
+let broadcastError: Error | null = null;
+let emitSocketErrorOnSend = false;
+let closeCount = 0;
 
 class FakeSocket {
 	handlers: Record<string, (...a: unknown[]) => void> = {};
@@ -13,7 +16,9 @@ class FakeSocket {
 	bind(cb: () => void) {
 		cb();
 	}
-	setBroadcast() {}
+	setBroadcast() {
+		if (broadcastError) throw broadcastError;
+	}
 	send(
 		buf: Buffer,
 		_off: number,
@@ -23,20 +28,28 @@ class FakeSocket {
 		cb: (err: Error | null) => void
 	) {
 		sent.push({ buf, port, address });
+		if (emitSocketErrorOnSend) {
+			this.handlers.error?.(new Error('socket boom'));
+		}
 		cb(sendError);
 	}
-	close() {}
+	close() {
+		closeCount++;
+	}
 }
 
 vi.mock('node:dgram', () => ({
 	default: { createSocket: () => new FakeSocket() }
 }));
 
-import { sendMagicPacket } from './wol';
+import { sendMagicPacket, isValidMac } from './wol';
 
 beforeEach(() => {
 	sent.length = 0;
 	sendError = null;
+	broadcastError = null;
+	emitSocketErrorOnSend = false;
+	closeCount = 0;
 });
 
 describe('sendMagicPacket', () => {
@@ -78,5 +91,38 @@ describe('sendMagicPacket', () => {
 	it('rejects when the socket send fails', async () => {
 		sendError = new Error('network down');
 		await expect(sendMagicPacket('01:02:03:04:05:06')).rejects.toThrow('network down');
+	});
+
+	it('rejects MACs with extra characters and accepts :, -, ., and bare 12-hex formats', async () => {
+		expect(isValidMac('zzzz01:02:03:04:05:06hello')).toBe(false);
+		expect(() => sendMagicPacket('zzzz01:02:03:04:05:06hello')).toThrow(/Invalid MAC/);
+		expect(isValidMac('01:02:03:04:05:06')).toBe(true);
+		expect(isValidMac('01-02-03-04-05-06')).toBe(true);
+		expect(isValidMac('0102.0304.0506')).toBe(true);
+		expect(isValidMac('aabbccddeeff')).toBe(true);
+		await sendMagicPacket('01-02-03-04-05-06', { count: 1 });
+		await sendMagicPacket('0102.0304.0506', { count: 1 });
+		expect(sent).toHaveLength(2);
+	});
+
+	it('rejects invalid port or count <= 0', () => {
+		expect(() => sendMagicPacket('01:02:03:04:05:06', { port: 0 })).toThrow(/Invalid port/);
+		expect(() => sendMagicPacket('01:02:03:04:05:06', { port: 70000 })).toThrow(/Invalid port/);
+		expect(() => sendMagicPacket('01:02:03:04:05:06', { count: 0 })).toThrow(/Invalid count/);
+		expect(() => sendMagicPacket('01:02:03:04:05:06', { count: -2 })).toThrow(/Invalid count/);
+	});
+
+	it('guards against double socket.close() and setBroadcast errors', async () => {
+		emitSocketErrorOnSend = true;
+		sendError = new Error('send failed');
+		await expect(sendMagicPacket('01:02:03:04:05:06', { count: 1 })).rejects.toThrow('socket boom');
+		expect(closeCount).toBe(1);
+
+		closeCount = 0;
+		emitSocketErrorOnSend = false;
+		sendError = null;
+		broadcastError = new Error('EACCES');
+		await expect(sendMagicPacket('01:02:03:04:05:06', { count: 1 })).rejects.toThrow('EACCES');
+		expect(closeCount).toBe(1);
 	});
 });

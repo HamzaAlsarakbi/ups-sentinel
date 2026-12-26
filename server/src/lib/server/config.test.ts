@@ -74,6 +74,22 @@ describe('integer parsing', () => {
 	it('falls back on empty string', async () => {
 		expect((await loadConfig({ POLL_INTERVAL_MS: '' })).pollIntervalMs).toBe(3000);
 	});
+	it('rejects non-integer suffixes like 123abc', async () => {
+		expect((await loadConfig({ NUT_PORT: '123abc' })).nut.port).toBe(3493);
+		expect((await loadConfig({ POLL_INTERVAL_MS: '5000ms' })).pollIntervalMs).toBe(3000);
+	});
+	it('rejects out-of-range NUT_PORT values', async () => {
+		expect((await loadConfig({ NUT_PORT: '0' })).nut.port).toBe(3493);
+		expect((await loadConfig({ NUT_PORT: '-5' })).nut.port).toBe(3493);
+		expect((await loadConfig({ NUT_PORT: '70000' })).nut.port).toBe(3493);
+		expect((await loadConfig({ NUT_PORT: '65535' })).nut.port).toBe(65535);
+	});
+	it('enforces minimum bounds on POLL_INTERVAL_MS and HEARTBEAT_TIMEOUT_MS', async () => {
+		expect((await loadConfig({ POLL_INTERVAL_MS: '499' })).pollIntervalMs).toBe(3000);
+		expect((await loadConfig({ POLL_INTERVAL_MS: '500' })).pollIntervalMs).toBe(500);
+		expect((await loadConfig({ HEARTBEAT_TIMEOUT_MS: '999' })).heartbeatTimeoutMs).toBe(45000);
+		expect((await loadConfig({ HEARTBEAT_TIMEOUT_MS: '1000' })).heartbeatTimeoutMs).toBe(1000);
+	});
 });
 
 describe('DATA_DIR', () => {

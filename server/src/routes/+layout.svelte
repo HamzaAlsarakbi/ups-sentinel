@@ -1,18 +1,24 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
 	import '../app.css';
 	import favicon from '$lib/assets/favicon.svg';
 
 	let { children } = $props();
 
-	// Injected at build time (see vite.config.ts). Shown to humans in the
-	// browser's local timezone; the raw ISO string is kept as the tooltip.
+	// Injected at build time (see vite.config.ts). Start with the deterministic
+	// ISO string for SSR, then format in the browser's local timezone on mount
+	// to avoid SSR/client hydration mismatches.
 	const buildIso = __BUILD_TIME__;
-	const buildLabel = new Date(buildIso).toLocaleString(undefined, {
-		year: 'numeric',
-		month: 'short',
-		day: '2-digit',
-		hour: '2-digit',
-		minute: '2-digit'
+	let buildLabel = $state(buildIso);
+
+	onMount(() => {
+		buildLabel = new Date(buildIso).toLocaleString(undefined, {
+			year: 'numeric',
+			month: 'short',
+			day: '2-digit',
+			hour: '2-digit',
+			minute: '2-digit'
+		});
 	});
 </script>
 

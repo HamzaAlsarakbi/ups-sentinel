@@ -3,8 +3,9 @@ import { EventEmitter } from 'node:events';
 import type { NutTarget } from './nut';
 
 // Scripted NUT server: each written command line maps to response line(s).
-let responder: (line: string) => string | string[] | null;
+let responder: (line: string, sock: FakeSocket) => string | string[] | null;
 let connectError: Error | null = null;
+let lastSocket: FakeSocket | null = null;
 
 class FakeSocket extends EventEmitter {
 	written: string[] = [];
@@ -12,7 +13,7 @@ class FakeSocket extends EventEmitter {
 	write(s: string) {
 		const line = s.replace(/\n$/, '');
 		this.written.push(line);
-		const out = responder?.(line.trim());
+		const out = responder?.(line, this);
 		if (out != null) {
 			const lines = Array.isArray(out) ? out : [out];
 			for (const l of lines) this.emit('data', l + '\n');
@@ -27,6 +28,7 @@ vi.mock('node:net', () => ({
 	default: {
 		createConnection: () => {
 			const s = new FakeSocket();
+			lastSocket = s;
 			queueMicrotask(() => {
 				if (connectError) s.emit('error', connectError);
 				else s.emit('connect');
@@ -172,11 +174,98 @@ describe('setVariable', () => {
 });
 
 describe('listUps', () => {
-	it('returns the UPS names known to upsd', async () => {
+	it('returns the UPS names known to upsd and sends LIST UPS with no trailing space', async () => {
 		responder = (line) =>
 			line === 'LIST UPS'
 				? ['BEGIN LIST UPS', 'UPS cyberpower "CyberPower CP1500"', 'END LIST UPS']
 				: null;
 		expect(await listUps(target)).toEqual(['cyberpower']);
+		expect(lastSocket?.written[0]).toBe('LIST UPS');
+	});
+});
+
+describe('protocol safety and error handling', () => {
+	it('rejects CR/LF/NUL in setVariable value and authenticate credentials', async () => {
+		await expect(setVariable(authTarget, 'ups', 'x', '10\nINSTCMD ups load.off')).rejects.toThrow();
+		await expect(setVariable(authTarget, 'ups', 'x', '10\rfoo')).rejects.toThrow();
+		await expect(setVariable(authTarget, 'ups', 'x', '10\0foo')).rejects.toThrow();
+		await expect(
+			runCommand({ ...target, username: 'u\nbar', password: 'p' }, 'ups', 'beeper.mute')
+		).rejects.toThrow();
+		await expect(
+			runCommand({ ...target, username: 'u', password: 'p\r\n' }, 'ups', 'beeper.mute')
+		).rejects.toThrow();
+	});
+
+	it('rejects whitespace/CR/LF/NUL in ups, command, and variable name', async () => {
+		await expect(readVars(target, 'ups bad')).rejects.toThrow();
+		await expect(readVars(target, 'ups\nfoo')).rejects.toThrow();
+		await expect(runCommand(authTarget, 'ups', 'beeper.mute extra')).rejects.toThrow();
+		await expect(runCommand(authTarget, 'ups', 'beeper.mute\0')).rejects.toThrow();
+		await expect(setVariable(authTarget, 'ups', 'bad name', '10')).rejects.toThrow();
+		await expect(setVariable(authTarget, 'ups', 'bad\rname', '10')).rejects.toThrow();
+	});
+
+	it('skips v.type when GET TYPE returns fewer than 4 tokens', async () => {
+		responder = (line) => {
+			if (line === 'LIST CMD cyberpower')
+				return ['BEGIN LIST CMD cyberpower', 'END LIST CMD cyberpower'];
+			if (line === 'LIST RW cyberpower')
+				return [
+					'BEGIN LIST RW cyberpower',
+					'RW cyberpower battery.charge.low "10"',
+					'END LIST RW cyberpower'
+				];
+			if (line.startsWith('GET DESC')) return 'DESC cyberpower battery.charge.low "Low charge"';
+			if (line.startsWith('GET TYPE')) return 'TYPE cyberpower battery.charge.low';
+			return null;
+		};
+		const caps = await readCapabilities(target, 'cyberpower');
+		expect(caps.rw[0].type).toBeUndefined();
+	});
+
+	it('rejects queued readLine waiters immediately on post-connect socket error without unhandled error event', async () => {
+		responder = (_line, sock) => {
+			queueMicrotask(() => sock.emit('error', new Error('ECONNRESET')));
+			return null;
+		};
+		await expect(readVars(target, 'cyberpower')).rejects.toThrow('ECONNRESET');
+	});
+
+	it('rejects queued readLine waiters immediately on post-connect socket close', async () => {
+		responder = (_line, sock) => {
+			queueMicrotask(() => sock.emit('close'));
+			return null;
+		};
+		await expect(readVars(target, 'cyberpower')).rejects.toThrow(/connection closed/);
+	});
+
+	it('removes timed-out readLine waiter so subsequent lines are not consumed by stale waiter', async () => {
+		vi.useFakeTimers();
+		try {
+			responder = (line) => {
+				if (line === 'LIST CMD cyberpower')
+					return ['BEGIN LIST CMD cyberpower', 'END LIST CMD cyberpower'];
+				if (line === 'LIST RW cyberpower')
+					return [
+						'BEGIN LIST RW cyberpower',
+						'RW cyberpower v1 "1"',
+						'RW cyberpower v2 "2"',
+						'END LIST RW cyberpower'
+					];
+				if (line === 'GET DESC cyberpower v1') return null; // stall -> timeout
+				if (line === 'GET DESC cyberpower v2') return 'DESC cyberpower v2 "Second var"';
+				if (line === 'GET TYPE cyberpower v2') return 'TYPE cyberpower v2 NUMBER';
+				return null;
+			};
+			const p = readCapabilities(target, 'cyberpower');
+			await vi.advanceTimersByTimeAsync(9000);
+			const caps = await p;
+			expect(caps.rw[0].description).toBeUndefined();
+			expect(caps.rw[1].description).toBe('Second var');
+			expect(caps.rw[1].type).toBe('NUMBER');
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });

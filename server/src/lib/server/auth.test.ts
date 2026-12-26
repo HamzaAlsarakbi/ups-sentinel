@@ -1,14 +1,31 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
 // Controllable config so we can flip the password/token per test.
 vi.mock('./config', () => ({ config: { uiPassword: '', apiToken: '' } }));
 
 import { config } from './config';
-import { SESSION_COOKIE, authEnabled, login, isValidSession, logout, checkApiToken } from './auth';
+import {
+	SESSION_COOKIE,
+	authEnabled,
+	login,
+	isValidSession,
+	logout,
+	checkApiToken,
+	safeEqual,
+	checkLoginRateLimit,
+	recordLoginFailure,
+	clearLoginFailures,
+	resetLoginRateLimit
+} from './auth';
 
 beforeEach(() => {
 	config.uiPassword = '';
 	config.apiToken = '';
+	resetLoginRateLimit();
+});
+
+afterEach(() => {
+	vi.useRealTimers();
 });
 
 describe('authEnabled', () => {
@@ -100,5 +117,79 @@ describe('checkApiToken', () => {
 		config.apiToken = 'secret-token';
 		expect(checkApiToken('Bearer secret-token')).toBe(true);
 		expect(checkApiToken('bearer secret-token')).toBe(true);
+	});
+});
+
+describe('safeEqual', () => {
+	it('returns true for identical strings and false for different or different-length strings', () => {
+		expect(safeEqual('secret', 'secret')).toBe(true);
+		expect(safeEqual('', '')).toBe(true);
+		expect(safeEqual('secret', 'Secret')).toBe(false);
+		expect(safeEqual('short', 'much-longer-value')).toBe(false);
+	});
+});
+
+describe('session TTL and cap', () => {
+	it('expires sessions after 30 days', () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
+		config.uiPassword = 'correct';
+		const token = login('correct')!;
+		expect(isValidSession(token)).toBe(true);
+
+		vi.advanceTimersByTime(30 * 24 * 60 * 60 * 1000 - 1);
+		expect(isValidSession(token)).toBe(true);
+
+		vi.advanceTimersByTime(2);
+		expect(isValidSession(token)).toBe(false);
+	});
+
+	it('evicts the oldest sessions when exceeding the 1000-session cap', () => {
+		config.uiPassword = 'correct';
+		const tokens: string[] = [];
+		for (let i = 0; i < 1005; i++) {
+			tokens.push(login('correct')!);
+		}
+		expect(isValidSession(tokens[0])).toBe(false);
+		expect(isValidSession(tokens[4])).toBe(false);
+		expect(isValidSession(tokens[5])).toBe(true);
+		expect(isValidSession(tokens[1004])).toBe(true);
+		for (const t of tokens) logout(t);
+	});
+});
+
+describe('login rate limiter', () => {
+	it('blocks after 10 failures in 60s and clears on success', () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
+		for (let i = 0; i < 10; i++) {
+			expect(checkLoginRateLimit('10.0.0.1')).toBe(true);
+			recordLoginFailure('10.0.0.1');
+		}
+		expect(checkLoginRateLimit('10.0.0.1')).toBe(false);
+		expect(checkLoginRateLimit('10.0.0.2')).toBe(true);
+
+		clearLoginFailures('10.0.0.1');
+		expect(checkLoginRateLimit('10.0.0.1')).toBe(true);
+	});
+
+	it('expires failures after the 60s window', () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
+		for (let i = 0; i < 10; i++) recordLoginFailure('10.0.0.9');
+		expect(checkLoginRateLimit('10.0.0.9')).toBe(false);
+
+		vi.advanceTimersByTime(60_001);
+		expect(checkLoginRateLimit('10.0.0.9')).toBe(true);
+	});
+
+	it('caps tracked keys at 1024 by evicting the oldest key', () => {
+		for (let i = 0; i < 10; i++) recordLoginFailure('ip-0');
+		expect(checkLoginRateLimit('ip-0')).toBe(false);
+		for (let i = 1; i <= 1024; i++) {
+			recordLoginFailure(`ip-${i}`);
+		}
+		// ip-0 was the oldest key and should have been evicted once 1024 newer keys arrived.
+		expect(checkLoginRateLimit('ip-0')).toBe(true);
 	});
 });

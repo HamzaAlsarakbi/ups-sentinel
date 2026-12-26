@@ -1,6 +1,8 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import type { SentinelState, Client } from '$lib/types';
+	import type { SentinelState, PublicClient } from '$lib/types';
+
+	type ClientForm = Partial<PublicClient> & { agentToken?: string };
 
 	let { data }: { data: { authEnabled: boolean; authed: boolean } } = $props();
 
@@ -15,12 +17,13 @@
 		return !!caps?.commands.includes(c);
 	}
 
+	function redirectToLogin() {
+		location.href = `/login?redirect=${encodeURIComponent(location.pathname)}`;
+	}
+
 	// ---------- data feed ----------
 	onMount(() => {
-		fetch('/api/state')
-			.then((r) => r.json())
-			.then((s) => (appState = s))
-			.catch(() => {});
+		void refresh().catch(() => {});
 
 		const es = new EventSource('/api/stream');
 		es.addEventListener('state', (e) => {
@@ -38,6 +41,10 @@
 			headers: body ? { 'content-type': 'application/json' } : undefined,
 			body: body ? JSON.stringify(body) : undefined
 		});
+		if (res.status === 401) {
+			redirectToLogin();
+			throw new Error('Session expired');
+		}
 		if (!res.ok) {
 			const err = await res.json().catch(() => ({ message: res.statusText }));
 			throw new Error(err.message || err.error || `HTTP ${res.status}`);
@@ -66,7 +73,12 @@
 	function saveRw(name: string) {
 		const value = rwEdits[name];
 		if (value === undefined || value === '') return;
-		withBusy('rw:' + name, () => api('/api/ups/control', 'POST', { variable: name, value }));
+		withBusy('rw:' + name, async () => {
+			await api('/api/ups/control', 'POST', { variable: name, value });
+			const next = { ...rwEdits };
+			delete next[name];
+			rwEdits = next;
+		});
 	}
 
 	// ---------- settings ----------
@@ -76,7 +88,7 @@
 
 	// ---------- clients ----------
 	let dialog: HTMLDialogElement | undefined = $state();
-	let editing: Partial<Client> | null = $state(null);
+	let editing: ClientForm | null = $state(null);
 	// The agent id is masked by default and revealed/copied on demand.
 	let showAgentId = $state(false);
 	let copiedId = $state(false);
@@ -90,6 +102,7 @@
 			ip: '',
 			agentPort: 8765,
 			agentToken: '',
+			hasAgentToken: false,
 			broadcastAddr: '255.255.255.255',
 			wolPort: 9,
 			shutdownOrder: 100,
@@ -101,10 +114,10 @@
 		dialog?.showModal();
 	}
 
-	function editClient(c: Client) {
+	function editClient(c: PublicClient) {
 		showAgentId = false;
 		copiedId = false;
-		editing = { ...c };
+		editing = { ...c, agentToken: '' };
 		dialog?.showModal();
 	}
 
@@ -148,17 +161,33 @@
 
 	async function saveClient() {
 		if (!editing) return;
-		const body = editing;
+		const id = editing.id;
+		const payload: Record<string, unknown> = {
+			name: editing.name,
+			mac: editing.mac,
+			ip: editing.ip,
+			agentPort: editing.agentPort,
+			broadcastAddr: editing.broadcastAddr,
+			wolPort: editing.wolPort,
+			shutdownOrder: editing.shutdownOrder,
+			shutdownDelaySec: editing.shutdownDelaySec,
+			enabled: editing.enabled,
+			os: editing.os,
+			notes: editing.notes
+		};
+		if (!id || (editing.agentToken && editing.agentToken.length > 0)) {
+			payload.agentToken = editing.agentToken ?? '';
+		}
 		await withBusy('saveClient', async () => {
-			if (body.id) await api(`/api/clients/${body.id}`, 'PATCH', body);
-			else await api('/api/clients', 'POST', body);
+			if (id) await api(`/api/clients/${id}`, 'PATCH', payload);
+			else await api('/api/clients', 'POST', payload);
 			dialog?.close();
 			editing = null;
 			await refresh();
 		});
 	}
 
-	function removeClient(c: Client) {
+	function removeClient(c: PublicClient) {
 		if (!confirm(`Delete client "${c.name}"?`)) return;
 		withBusy('del:' + c.id, async () => {
 			await api(`/api/clients/${c.id}`, 'DELETE');
@@ -166,14 +195,14 @@
 		});
 	}
 
-	function wake(c: Client) {
+	function wake(c: PublicClient) {
 		withBusy('wake:' + c.id, () => api(`/api/clients/${c.id}/wake`, 'POST'));
 	}
 
 	// Last manual ping result per client, shown inline next to the machine.
 	let pingMsg: Record<string, { ok: boolean; text: string }> = $state({});
 
-	function pingClient(c: Client) {
+	function pingClient(c: PublicClient) {
 		withBusy('ping:' + c.id, async () => {
 			const r = await api(`/api/clients/${c.id}/ping`, 'POST');
 			pingMsg = {
@@ -190,14 +219,19 @@
 		});
 	}
 
-	function shutdownClient(c: Client) {
+	function shutdownClient(c: PublicClient) {
 		if (!confirm(`Send shutdown to "${c.name}"?`)) return;
 		withBusy('off:' + c.id, () => api(`/api/clients/${c.id}/shutdown`, 'POST'));
 	}
 
 	async function refresh() {
-		const s = await fetch('/api/state').then((r) => r.json());
-		appState = s;
+		const res = await fetch('/api/state');
+		if (res.status === 401) {
+			redirectToLogin();
+			return;
+		}
+		if (!res.ok) throw new Error(`HTTP ${res.status}`);
+		appState = await res.json();
 	}
 
 	async function logout() {
@@ -209,7 +243,7 @@
 	function fmtRuntime(sec: number | null): string {
 		if (sec === null) return '—';
 		const m = Math.floor(sec / 60);
-		const s = sec % 60;
+		const s = Math.floor(sec % 60);
 		if (m >= 60) return `${Math.floor(m / 60)}h ${m % 60}m`;
 		return `${m}m ${s}s`;
 	}
@@ -261,8 +295,8 @@
 			</div>
 			<div class="metric-row">
 				<span class="label">Load</span><span>
-					{ups?.load ?? '—'}% {#if ups?.realpowerNominal}<span class="muted">
-							(~{Math.round(((ups.load ?? 0) / 100) * ups.realpowerNominal)}W of {ups.realpowerNominal}W)
+					{ups?.load ?? '—'}% {#if ups?.load != null && ups?.realpowerNominal}<span class="muted">
+							(~{Math.round((ups.load / 100) * ups.realpowerNominal)}W of {ups.realpowerNominal}W)
 						</span>{/if}
 				</span>
 			</div>
@@ -305,14 +339,14 @@
 					</button>
 					<button
 						class="sm"
-						disabled={!hasCmd('beeper.disable')}
+						disabled={!hasCmd('beeper.disable') || busy['cmd:beeper.disable']}
 						onclick={() => runCmd('beeper.disable')}
 					>
 						Disable
 					</button>
 					<button
 						class="sm"
-						disabled={!hasCmd('beeper.enable')}
+						disabled={!hasCmd('beeper.enable') || busy['cmd:beeper.enable']}
 						onclick={() => runCmd('beeper.enable')}
 					>
 						Enable
@@ -323,14 +357,14 @@
 				<div class="btn-group">
 					<button
 						class="sm"
-						disabled={!hasCmd('test.battery.start.quick')}
+						disabled={!hasCmd('test.battery.start.quick') || busy['cmd:test.battery.start.quick']}
 						onclick={() => runCmd('test.battery.start.quick')}
 					>
 						Quick test
 					</button>
 					<button
 						class="sm"
-						disabled={!hasCmd('test.battery.start.deep')}
+						disabled={!hasCmd('test.battery.start.deep') || busy['cmd:test.battery.start.deep']}
 						onclick={() =>
 							runCmd(
 								'test.battery.start.deep',
@@ -341,7 +375,7 @@
 					</button>
 					<button
 						class="sm"
-						disabled={!hasCmd('test.battery.stop')}
+						disabled={!hasCmd('test.battery.stop') || busy['cmd:test.battery.stop']}
 						onclick={() => runCmd('test.battery.stop')}
 					>
 						Stop test
@@ -353,13 +387,17 @@
 					<div class="btn-group">
 						<button
 							class="sm danger"
-							disabled={!hasCmd('load.off')}
+							disabled={!hasCmd('load.off') || busy['cmd:load.off']}
 							onclick={() =>
 								runCmd('load.off', '⚠ This cuts power to EVERYTHING on the UPS. Continue?')}
 						>
 							Load OFF
 						</button>
-						<button class="sm" disabled={!hasCmd('load.on')} onclick={() => runCmd('load.on')}>
+						<button
+							class="sm"
+							disabled={!hasCmd('load.on') || busy['cmd:load.on']}
+							onclick={() => runCmd('load.on')}
+						>
 							Load ON
 						</button>
 					</div>
@@ -408,6 +446,7 @@
 					<span>Grace period on battery (seconds)</span>
 					<input
 						type="number"
+						min="0"
 						value={appState.settings.onBatteryGraceSec}
 						onchange={(e) =>
 							patchSettings({ onBatteryGraceSec: +(e.target as HTMLInputElement).value })}
@@ -427,6 +466,8 @@
 					<span>Charge threshold % (0 = off)</span>
 					<input
 						type="number"
+						min="0"
+						max="100"
 						value={appState.settings.chargeThresholdPct}
 						onchange={(e) =>
 							patchSettings({ chargeThresholdPct: +(e.target as HTMLInputElement).value })}
@@ -436,6 +477,7 @@
 					<span>Runtime threshold seconds (0 = off)</span>
 					<input
 						type="number"
+						min="0"
 						value={appState.settings.runtimeThresholdSec}
 						onchange={(e) =>
 							patchSettings({ runtimeThresholdSec: +(e.target as HTMLInputElement).value })}
@@ -487,7 +529,7 @@
 								</div>
 							{/if}
 						</td>
-						<td class="muted" style="font-size:0.82rem">{c.ip || '—'}<br />{c.mac}</td>
+						<td class="muted" style="font-size:0.82rem">{c.ip || '—'}<br />{c.mac || '—'}</td>
 						<td>{c.shutdownOrder} <span class="muted">/{c.shutdownDelaySec}s</span></td>
 						<td class="muted" style="font-size:0.82rem">
 							{fmtTime(c.status.lastHeartbeat)}{#if c.status.agentVersion}<br />agent {c.status
@@ -538,7 +580,7 @@
 </div>
 
 <!-- Add/Edit client dialog -->
-<dialog bind:this={dialog}>
+<dialog bind:this={dialog} onclose={() => (editing = null)}>
 	{#if editing}
 		<h2 style="margin-top:0">{editing.id ? 'Edit' : 'Add'} machine</h2>
 		{#if editing.id}
@@ -583,8 +625,11 @@
 			</label>
 			<label class="field" style="flex:2">
 				<span>Agent token</span><input
+					type="password"
 					bind:value={editing.agentToken}
-					placeholder="shared secret with the agent"
+					placeholder={editing.id && editing.hasAgentToken
+						? 'Leave blank to keep existing token'
+						: 'shared secret with the agent'}
 				/>
 			</label>
 		</div>

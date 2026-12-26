@@ -4,9 +4,14 @@
 # push events to the Sentinel server for low-latency reaction — and (b) shuts
 # THIS host down when the UPS hits critical (on battery + low battery).
 #
+# Permissions: set owner/mode so upsmon can read the password safely:
+#   sudo chown root:nut /etc/nut/upsmon.conf && sudo chmod 640 /etc/nut/upsmon.conf
+#
 # Replace <upsmon-password> with the password from upsd.users.
+# Note: NUT 2.8+ uses "primary" (shown below); older NUT 2.7 (e.g. Debian 11 /
+# Raspberry Pi OS Bullseye) requires "master" instead.
 
-MONITOR cyberpower@localhost 1 upsmon <upsmon-password> primary
+MONITOR cyberpower@127.0.0.1 1 upsmon <upsmon-password> primary
 
 MINSUPPLIES 1
 POLLFREQ 5

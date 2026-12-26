@@ -3,6 +3,11 @@
 # Run as root from a checkout of the repo:  sudo ./deploy/agent-install.sh
 set -euo pipefail
 
+if [ "$(id -u)" -ne 0 ]; then
+    echo "Run as root: sudo $0" >&2
+    exit 1
+fi
+
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BIN=/usr/local/bin/ups-sentinel-agent
 ENV_FILE=/etc/ups-sentinel-agent.env
@@ -13,9 +18,12 @@ if ! command -v go >/dev/null 2>&1; then
     exit 1
 fi
 
-echo "Building agent..."
-(cd "$REPO_ROOT/agent" && go build -o "$BIN" .)
-chmod 755 "$BIN"
+TMP_BIN="$(mktemp)"
+trap 'rm -f "$TMP_BIN"' EXIT
+
+echo "Building static agent..."
+(cd "$REPO_ROOT/agent" && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$TMP_BIN" .)
+install -m 755 "$TMP_BIN" "$BIN"
 
 if [ ! -f "$ENV_FILE" ]; then
     cp "$REPO_ROOT/deploy/agent-env.example" "$ENV_FILE"
@@ -30,4 +38,5 @@ echo "Done. Next:"
 echo "  1. Edit $ENV_FILE"
 echo "  2. systemctl enable --now ups-sentinel-agent"
 echo "  3. Add this machine in the Sentinel dashboard with the same token,"
-echo "     then copy its id into AGENT_ID and restart the service."
+echo "     re-open it in Edit to reveal/copy its Agent ID into AGENT_ID,"
+echo "     then run: systemctl restart ups-sentinel-agent"

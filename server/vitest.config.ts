@@ -15,10 +15,7 @@ export default defineConfig({
 		coverage: {
 			provider: 'v8',
 			reporter: ['text', 'html'],
-			// Cover the testable server logic + auth API routes. The NUT socket
-			// poller wiring (bootstrap), SSE stream, and Svelte UI are integration
-			// surfaces excluded from unit coverage.
-			include: ['src/lib/server/**/*.ts', 'src/routes/api/auth/**/*.ts'],
+			include: ['src/hooks.server.ts', 'src/lib/server/**/*.ts', 'src/routes/api/**/*.ts'],
 			exclude: ['src/lib/server/bootstrap.ts', '**/*.test.ts', '**/*.spec.ts'],
 			thresholds: {
 				lines: 80,

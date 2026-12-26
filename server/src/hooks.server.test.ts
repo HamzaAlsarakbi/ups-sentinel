@@ -126,3 +126,30 @@ describe('handle — auth enabled, valid session', () => {
 		expect(h.isValidSession).toHaveBeenCalledWith('good-token');
 	});
 });
+
+describe('handle — security headers', () => {
+	beforeEach(() => {
+		h.authEnabled.mockReturnValue(false);
+		h.isValidSession.mockReturnValue(true);
+	});
+
+	it('sets security headers on real Response objects', async () => {
+		const event = mkEvent('/');
+		const res = await handle({
+			event,
+			resolve: async () => new Response('ok')
+		});
+		expect(res.headers.get('x-content-type-options')).toBe('nosniff');
+		expect(res.headers.get('x-frame-options')).toBe('DENY');
+		expect(res.headers.get('referrer-policy')).toBe('same-origin');
+	});
+
+	it('sets security headers on 401 unauthorized API responses', async () => {
+		h.authEnabled.mockReturnValue(true);
+		h.isValidSession.mockReturnValue(false);
+		const { res } = await run('/api/state');
+		expect((res as Response).headers.get('x-content-type-options')).toBe('nosniff');
+		expect((res as Response).headers.get('x-frame-options')).toBe('DENY');
+		expect((res as Response).headers.get('referrer-policy')).toBe('same-origin');
+	});
+});

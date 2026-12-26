@@ -14,7 +14,7 @@ vi.mock('$lib/server/auth', () => ({
 	isValidSession: h.isValidSession
 }));
 
-import { handle } from './hooks.server';
+import { DEMO_FRAME_ANCESTORS_CSP, handle } from './hooks.server';
 
 type Locals = { authed?: boolean };
 
@@ -164,6 +164,7 @@ describe('handle — security headers', () => {
 		expect(res.headers.get('x-content-type-options')).toBe('nosniff');
 		expect(res.headers.get('x-frame-options')).toBe('DENY');
 		expect(res.headers.get('referrer-policy')).toBe('same-origin');
+		expect(res.headers.get('content-security-policy')).toBeNull();
 	});
 
 	it('sets security headers on 401 unauthorized API responses', async () => {
@@ -173,11 +174,12 @@ describe('handle — security headers', () => {
 		expect((res as Response).headers.get('x-content-type-options')).toBe('nosniff');
 		expect((res as Response).headers.get('x-frame-options')).toBe('DENY');
 		expect((res as Response).headers.get('referrer-policy')).toBe('same-origin');
+		expect((res as Response).headers.get('content-security-policy')).toBeNull();
 	});
 });
 
 describe('handle — demo mode', () => {
-	it('bypasses auth checks, sets locals.authed=true, and preserves security headers', async () => {
+	it('bypasses auth checks, sets locals.authed=true, and applies demo framing CSP without X-Frame-Options', async () => {
 		h.demoMode = true;
 		h.authEnabled.mockReturnValue(true);
 		h.isValidSession.mockReturnValue(false);
@@ -185,14 +187,15 @@ describe('handle — demo mode', () => {
 		const event = mkEvent('/');
 		const res = await handle({
 			event,
-			resolve: async () => new Response('demo-ok')
+			resolve: async () => new Response('demo-ok', { headers: { 'X-Frame-Options': 'DENY' } })
 		});
 
 		expect(event.locals.authed).toBe(true);
 		expect(h.authEnabled).not.toHaveBeenCalled();
 		expect(h.isValidSession).not.toHaveBeenCalled();
 		expect(res.headers.get('x-content-type-options')).toBe('nosniff');
-		expect(res.headers.get('x-frame-options')).toBe('DENY');
+		expect(res.headers.get('x-frame-options')).toBeNull();
+		expect(res.headers.get('content-security-policy')).toBe(DEMO_FRAME_ANCESTORS_CSP);
 		expect(res.headers.get('referrer-policy')).toBe('same-origin');
 	});
 

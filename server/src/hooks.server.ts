@@ -19,7 +19,10 @@ const PUBLIC_PREFIXES = [
 	'/icons'
 ];
 
-function setSecurityHeaders(res: Response): Response {
+export const DEMO_FRAME_ANCESTORS_CSP =
+	"frame-ancestors 'self' https://hamzaalsarakbi.com https://www.hamzaalsarakbi.com http://localhost:* http://127.0.0.1:*";
+
+function setSecurityHeaders(res: Response, demo = false): Response {
 	if (
 		res &&
 		typeof res === 'object' &&
@@ -27,7 +30,12 @@ function setSecurityHeaders(res: Response): Response {
 		typeof res.headers?.set === 'function'
 	) {
 		res.headers.set('X-Content-Type-Options', 'nosniff');
-		res.headers.set('X-Frame-Options', 'DENY');
+		if (demo) {
+			res.headers.delete('X-Frame-Options');
+			res.headers.set('Content-Security-Policy', DEMO_FRAME_ANCESTORS_CSP);
+		} else {
+			res.headers.set('X-Frame-Options', 'DENY');
+		}
 		res.headers.set('Referrer-Policy', 'same-origin');
 	}
 	return res;
@@ -36,7 +44,7 @@ function setSecurityHeaders(res: Response): Response {
 export const handle: Handle = async ({ event, resolve }) => {
 	if (isDemoMode()) {
 		event.locals.authed = true;
-		return setSecurityHeaders(await resolve(event));
+		return setSecurityHeaders(await resolve(event), true);
 	}
 
 	const { pathname } = event.url;

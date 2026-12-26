@@ -1,6 +1,6 @@
 /*
   X-Content-Type-Options: nosniff
-  X-Frame-Options: DENY
+  Content-Security-Policy: frame-ancestors 'self' https://hamzaalsarakbi.com https://www.hamzaalsarakbi.com http://localhost:* http://127.0.0.1:*
   Referrer-Policy: same-origin
   Permissions-Policy: camera=(), microphone=(), geolocation=()
 

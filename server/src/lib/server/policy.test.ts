@@ -8,6 +8,9 @@ let clients: Client[];
 const shutdownMock = vi.fn().mockResolvedValue(undefined);
 const execMock = vi.fn((_cmd: string, cb?: (e: Error | null) => void) => cb?.(null));
 const logMock = vi.fn();
+const notifyStartedMock = vi.fn().mockResolvedValue(undefined);
+const notifyAbortedMock = vi.fn().mockResolvedValue(undefined);
+const notifyFinishedMock = vi.fn().mockResolvedValue(undefined);
 
 let now = 0;
 
@@ -17,6 +20,11 @@ async function freshPolicy() {
 	vi.doMock('./events', () => ({ bus: { log: logMock } }));
 	vi.doMock('./store', () => ({ getSettings: () => settings, getClients: () => clients }));
 	vi.doMock('./clients', () => ({ shutdown: shutdownMock }));
+	vi.doMock('./notifications', () => ({
+		notifyShutdownStarted: notifyStartedMock,
+		notifyShutdownAborted: notifyAbortedMock,
+		notifyShutdownFinished: notifyFinishedMock
+	}));
 	vi.doMock('node:child_process', () => ({ exec: execMock }));
 	return import('./policy');
 }
@@ -332,5 +340,37 @@ describe('evaluate — triggers', () => {
 		);
 		expect(shutdownMock).toHaveBeenCalledTimes(1);
 		expect(getPolicyState().message).toBe('On line power');
+		expect(notifyAbortedMock).toHaveBeenCalledWith(['first'], []);
+	});
+
+	it('sends shutdown started/finished alerts and awaits notifyShutdownFinished (bounded 5s timeout) before exec(selfShutdownCmd)', async () => {
+		vi.useFakeTimers();
+		try {
+			cfg.selfShutdownCmd = '/sbin/poweroff';
+			settings = defaultSettings({ onBatteryGraceSec: 9999, shutdownSelf: true });
+			clients = [mkClient({ name: 'alpha' }), mkClient({ name: 'beta' })];
+			shutdownMock.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('agent down'));
+
+			// Hang notifyShutdownFinished indefinitely to prove 5s bound lets self-shutdown proceed
+			notifyFinishedMock.mockImplementationOnce(() => new Promise(() => {}));
+
+			const { evaluate } = await freshPolicy();
+			evaluate(snap({ onBattery: true, lowBattery: true }));
+			await vi.advanceTimersByTimeAsync(20);
+
+			expect(notifyStartedMock).toHaveBeenCalledWith('UPS reports LOW BATTERY', ['alpha', 'beta']);
+			expect(notifyFinishedMock).toHaveBeenCalledWith('UPS reports LOW BATTERY', {
+				succeeded: ['alpha'],
+				failed: [{ name: 'beta', error: 'agent down' }],
+				shutdownSelf: true
+			});
+			// Still waiting on alert before running poweroff
+			expect(execMock).not.toHaveBeenCalled();
+
+			await vi.advanceTimersByTimeAsync(5000);
+			expect(execMock).toHaveBeenCalledWith('/sbin/poweroff', expect.any(Function));
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });

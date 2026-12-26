@@ -8,6 +8,7 @@
 	import AppLogo from '$lib/components/AppLogo.svelte';
 	import Icon from '$lib/components/Icon.svelte';
 	import UpsHero from '$lib/components/UpsHero.svelte';
+	import NotificationsCard from '$lib/components/NotificationsCard.svelte';
 	import ConfirmDialog, { type ConfirmRequest } from '$lib/components/ConfirmDialog.svelte';
 	import ClientDialog from '$lib/components/ClientDialog.svelte';
 
@@ -927,8 +928,20 @@
 		</div>
 	</section>
 
+	<!-- Alert Notifications -->
+	<NotificationsCard
+		notifications={appState?.notifications ?? null}
+		onToast={pushToast}
+		onConfirm={(req) => {
+			confirmReq = req;
+		}}
+		onUpdated={(next) => {
+			if (appState) appState = { ...appState, notifications: next };
+		}}
+	/>
+
 	<!-- Activity Stream -->
-	<section class="section spring-in" style="--stagger: 5" aria-labelledby="log-heading">
+	<section class="section spring-in" style="--stagger: 6" aria-labelledby="log-heading">
 		<div class="section-header">
 			<div class="section-title-wrap">
 				<h2 id="log-heading">Activity stream</h2>

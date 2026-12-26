@@ -260,6 +260,33 @@ describe('Dashboard (+page.svelte)', () => {
 		);
 	});
 
+	it('shows server save errors inline inside ClientDialog instead of hiding them behind the modal backdrop', async () => {
+		const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			if (String(input) === '/api/state') return jsonResp(mkState());
+			if (String(input) === '/api/clients' && init?.method === 'POST') {
+				return jsonResp({ error: 'invalid MAC address: not-a-mac' }, 400);
+			}
+			return jsonResp({ ok: true });
+		});
+		vi.stubGlobal('fetch', fetchMock);
+
+		render(DashboardPage, { props: { data: { authEnabled: false, authed: true } } });
+		await waitFor(() => expect(screen.getByText('On line')).toBeInTheDocument());
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Add machine' }));
+		const dialog = screen.getByRole('dialog');
+		await fireEvent.input(within(dialog).getByLabelText('Name'), { target: { value: 'nas-01' } });
+		await fireEvent.input(within(dialog).getByLabelText(/MAC address/), {
+			target: { value: 'not-a-mac' }
+		});
+		await fireEvent.click(within(dialog).getByRole('button', { name: 'Save machine' }));
+
+		await waitFor(() =>
+			expect(within(dialog).getByRole('alert')).toHaveTextContent('invalid MAC address: not-a-mac')
+		);
+		expect(dialog).toHaveAttribute('open');
+	});
+
 	it('shows non-blocking error toast on API failure instead of window.alert', async () => {
 		const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
 			if (String(input) === '/api/state') return jsonResp(mkState());

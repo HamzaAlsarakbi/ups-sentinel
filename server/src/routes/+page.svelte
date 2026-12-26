@@ -28,6 +28,7 @@
 	let pingMsg = $state<Record<string, { ok: boolean; text: string }>>({});
 	let wolFlashing = $state<Record<string, boolean>>({});
 	let editingClient = $state<ClientForm | null>(null);
+	let clientSaveError = $state<string | null>(null);
 	let confirmReq = $state<ConfirmRequest | null>(null);
 	let toasts = $state<ToastItem[]>([]);
 	let activeLogo = $state<AppLogoConcept>(APP_LOGOS[0]);
@@ -182,6 +183,7 @@
 
 	// ---------- Clients ----------
 	function newClient() {
+		clientSaveError = null;
 		editingClient = {
 			name: '',
 			mac: '',
@@ -199,12 +201,15 @@
 	}
 
 	function editClient(c: PublicClient) {
+		clientSaveError = null;
 		editingClient = { ...c, agentToken: '' };
 	}
 
 	async function saveClient(draft: ClientForm) {
+		clientSaveError = null;
 		const payload = buildClientPayload(draft);
-		const ok = await withBusy('saveClient', async () => {
+		busy = { ...busy, saveClient: true };
+		try {
 			if (draft.id) {
 				await api(`/api/clients/${draft.id}`, 'PATCH', payload);
 				pushToast(`Updated ${draft.name}`, 'ok');
@@ -212,9 +217,15 @@
 				await api('/api/clients', 'POST', payload);
 				pushToast(`Added ${draft.name}`, 'ok');
 			}
+			editingClient = null;
 			await refresh();
-		});
-		if (ok) editingClient = null;
+		} catch (err) {
+			// Surface save failures inline inside the modal because <dialog> sits
+			// in the top layer above .toast-stack and makes the background inert.
+			clientSaveError = (err as Error).message || 'Failed to save machine';
+		} finally {
+			busy = { ...busy, saveClient: false };
+		}
 	}
 
 	function removeClient(c: PublicClient) {
@@ -947,7 +958,11 @@
 <ClientDialog
 	client={editingClient}
 	saving={!!busy['saveClient']}
-	onClose={() => (editingClient = null)}
+	serverError={clientSaveError}
+	onClose={() => {
+		editingClient = null;
+		clientSaveError = null;
+	}}
 	onSave={saveClient}
 	onCopied={() => pushToast('Agent ID copied to clipboard', 'ok')}
 />

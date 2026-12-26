@@ -19,10 +19,13 @@ const LOGIN_WINDOW_MS = 60_000;
 const MAX_LOGIN_FAILURES = 10;
 const MAX_RATE_LIMIT_KEYS = 1024;
 const CHALLENGE_TTL_MS = 5 * 60 * 1000;
+const MAX_CHALLENGES = 512;
+
+type ChallengeFlow = 'register' | 'login';
 
 const sessions = new Map<string, number>();
 const loginFailures = new Map<string, { count: number; resetAt: number }>();
-const challenges = new Map<string, { challenge: string; expiresAt: number }>();
+const challenges = new Map<string, { challenge: string; flow: ChallengeFlow; expiresAt: number }>();
 
 export const SESSION_COOKIE = 'sentinel_session';
 
@@ -124,25 +127,22 @@ export function resetLoginRateLimit(): void {
 }
 
 export function resolveRp(url: URL, headers: Headers): RpContext {
-	const originHeader = headers.get('origin');
+	// Never trust the client-controlled Origin header — derive origin and RP ID
+	// strictly from configured overrides or the server's own URL / Host header.
 	let derivedOrigin = url.origin;
 	let derivedHost = url.hostname;
 
-	if (originHeader) {
+	const host = headers.get('host')?.trim();
+	if (host) {
+		const fwdProto = headers.get('x-forwarded-proto')?.split(',')[0]?.trim().toLowerCase();
+		const proto =
+			fwdProto === 'https' || fwdProto === 'http' ? fwdProto : url.protocol.replace(':', '');
 		try {
-			const parsed = new URL(originHeader);
+			const parsed = new URL(`${proto}://${host}`);
 			derivedOrigin = parsed.origin;
 			derivedHost = parsed.hostname;
 		} catch {
-			// Fall back to request URL
-		}
-	} else {
-		const fwdProto = headers.get('x-forwarded-proto')?.split(',')[0]?.trim();
-		const host = headers.get('host');
-		if (host) {
-			const proto = fwdProto || url.protocol.replace(':', '');
-			derivedOrigin = `${proto}://${host}`;
-			derivedHost = host.split(':')[0];
+			// Malformed Host header — keep server URL fallback
 		}
 	}
 
@@ -153,20 +153,25 @@ export function resolveRp(url: URL, headers: Headers): RpContext {
 	};
 }
 
-function storeChallenge(challenge: string): string {
+function storeChallenge(challenge: string, flow: ChallengeFlow): string {
 	const now = Date.now();
 	for (const [k, v] of challenges) {
 		if (v.expiresAt <= now) challenges.delete(k);
 	}
+	while (challenges.size >= MAX_CHALLENGES) {
+		const oldest = challenges.keys().next().value;
+		if (oldest === undefined) break;
+		challenges.delete(oldest);
+	}
 	const id = crypto.randomBytes(16).toString('hex');
-	challenges.set(id, { challenge, expiresAt: now + CHALLENGE_TTL_MS });
+	challenges.set(id, { challenge, flow, expiresAt: now + CHALLENGE_TTL_MS });
 	return id;
 }
 
-function consumeChallenge(id: string): string | null {
+function consumeChallenge(id: string, expectedFlow: ChallengeFlow): string | null {
 	const entry = challenges.get(id);
 	challenges.delete(id);
-	if (!entry || entry.expiresAt <= Date.now()) return null;
+	if (!entry || entry.expiresAt <= Date.now() || entry.flow !== expectedFlow) return null;
 	return entry.challenge;
 }
 
@@ -187,7 +192,7 @@ export async function beginPasskeyRegistration(rp: RpContext) {
 			userVerification: 'preferred'
 		}
 	});
-	const challengeId = storeChallenge(options.challenge);
+	const challengeId = storeChallenge(options.challenge, 'register');
 	return { challengeId, options };
 }
 
@@ -197,7 +202,7 @@ export async function finishPasskeyRegistration(
 	rp: RpContext,
 	label?: string
 ): Promise<{ passkey: StoredPasskey; token: string } | null> {
-	const expectedChallenge = consumeChallenge(challengeId);
+	const expectedChallenge = consumeChallenge(challengeId, 'register');
 	if (!expectedChallenge) return null;
 
 	const verification = await verifyRegistrationResponse({
@@ -232,7 +237,7 @@ export async function beginPasskeyLogin(rp: RpContext) {
 		})),
 		userVerification: 'preferred'
 	});
-	const challengeId = storeChallenge(options.challenge);
+	const challengeId = storeChallenge(options.challenge, 'login');
 	return { challengeId, options };
 }
 
@@ -241,7 +246,7 @@ export async function finishPasskeyLogin(
 	response: AuthenticationResponseJSON,
 	rp: RpContext
 ): Promise<{ token: string } | null> {
-	const expectedChallenge = consumeChallenge(challengeId);
+	const expectedChallenge = consumeChallenge(challengeId, 'login');
 	if (!expectedChallenge) return null;
 
 	const stored = getPasskey(response.id);

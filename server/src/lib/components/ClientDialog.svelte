@@ -7,12 +7,14 @@
 	let {
 		client,
 		saving,
+		serverError,
 		onClose,
 		onSave,
 		onCopied
 	}: {
 		client: ClientForm | null;
 		saving: boolean;
+		serverError: string | null;
 		onClose: () => void;
 		onSave: (draft: ClientForm) => Promise<void>;
 		onCopied: () => void;
@@ -86,6 +88,13 @@
 			</div>
 
 			<div class="modal-body">
+				{#if serverError}
+					<div class="login-error" role="alert" style="margin-bottom: var(--space-4)">
+						<Icon name="warning-fault" />
+						<span>{serverError}</span>
+					</div>
+				{/if}
+
 				{#if draft.id}
 					<div class="field">
 						<label class="field-label" for="client-agent-id">

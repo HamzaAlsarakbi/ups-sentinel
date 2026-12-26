@@ -146,15 +146,18 @@ describe('login rate limiting', () => {
 });
 
 describe('resolveRp', () => {
-	it('derives RP from Origin header, forwarded headers, or WEBAUTHN_* overrides', () => {
-		const fromOrigin = resolveRp(
-			new URL('http://127.0.0.1:3000/api/auth/passkey/login/options'),
-			new Headers({ origin: 'https://ups.sarakbi-group.com' })
+	it('ignores client-controlled Origin header and derives RP from Host/URL or WEBAUTHN_* overrides', () => {
+		const spoofed = resolveRp(
+			new URL('http://golem.local:3000/api/auth/passkey/login/options'),
+			new Headers({
+				origin: 'https://evil.example',
+				host: 'golem.local:3000'
+			})
 		);
-		expect(fromOrigin).toEqual({
-			rpID: 'ups.sarakbi-group.com',
+		expect(spoofed).toEqual({
+			rpID: 'golem.local',
 			rpName: 'UPS Sentinel',
-			expectedOrigin: 'https://ups.sarakbi-group.com'
+			expectedOrigin: 'http://golem.local:3000'
 		});
 
 		const fromFwd = resolveRp(
@@ -163,6 +166,10 @@ describe('resolveRp', () => {
 		);
 		expect(fromFwd.rpID).toBe('golem.local');
 		expect(fromFwd.expectedOrigin).toBe('https://golem.local:8443');
+
+		const ipv6 = resolveRp(new URL('http://[::1]:3000/'), new Headers({ host: '[::1]:3000' }));
+		expect(ipv6.rpID).toBe('[::1]');
+		expect(ipv6.expectedOrigin).toBe('http://[::1]:3000');
 
 		state.webauthn.rpId = 'example.com';
 		state.webauthn.origin = 'https://ups.example.com';
@@ -225,6 +232,36 @@ describe('passkey registration & login', () => {
 		const res = await finishPasskeyLogin(challengeId, { id: 'cred-login' } as never, rp);
 		expect(res?.token).toHaveLength(64);
 		expect(state.passkeys[0].counter).toBe(3);
+	});
+
+	it('rejects cross-flow challenge reuse and caps stored challenges', async () => {
+		state.passkeys.push({
+			id: 'cred-cross',
+			publicKey: Buffer.from([1, 2, 3]).toString('base64url'),
+			counter: 0,
+			name: 'Key',
+			createdAt: 1000
+		});
+		const reg = await beginPasskeyRegistration(rp);
+		// A register challenge cannot be consumed by the login verifier.
+		expect(await finishPasskeyLogin(reg.challengeId, { id: 'cred-cross' } as never, rp)).toBeNull();
+
+		const login = await beginPasskeyLogin(rp);
+		// A login challenge cannot be consumed by the registration verifier.
+		expect(await finishPasskeyRegistration(login.challengeId, {} as never, rp)).toBeNull();
+
+		// Issuing > MAX_CHALLENGES evicts the earliest challenge.
+		const first = await beginPasskeyLogin(rp);
+		for (let i = 0; i < 520; i++) {
+			await beginPasskeyLogin(rp);
+		}
+		state.verifyAuth.mockResolvedValue({
+			verified: true,
+			authenticationInfo: { newCounter: 1 }
+		});
+		expect(
+			await finishPasskeyLogin(first.challengeId, { id: 'cred-cross' } as never, rp)
+		).toBeNull();
 	});
 
 	it('rejects unknown credential or failed authentication', async () => {

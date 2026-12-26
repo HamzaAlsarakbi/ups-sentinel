@@ -23,11 +23,15 @@ const busMock = vi.hoisted(() => ({
 	off: vi.fn()
 }));
 
-vi.mock('./store', () => ({
-	getClients: () => [
+const storeMock = vi.hoisted(() => ({
+	clients: [
 		{ id: 'c1', name: 'box', shutdownOrder: 1, agentToken: 'super-secret' },
 		{ id: 'c2', name: 'pi', shutdownOrder: 2, agentToken: '' }
-	],
+	]
+}));
+
+vi.mock('./store', () => ({
+	getClients: () => storeMock.clients,
 	getSettings: () => ({ autoShutdownEnabled: true }),
 	sanitizeClient: (c: { agentToken?: string; [k: string]: unknown }) => {
 		const { agentToken, ...rest } = c;
@@ -50,7 +54,7 @@ vi.mock('./policy', () => ({
 vi.mock('./events', () => ({
 	bus: busMock
 }));
-vi.mock('./config', () => ({
+const cfgMock = vi.hoisted(() => ({
 	config: {
 		nut: { host: '127.0.0.1', port: 3493, ups: 'cyberpower', username: '', password: '' },
 		pollIntervalMs: 3000,
@@ -58,6 +62,7 @@ vi.mock('./config', () => ({
 		apiToken: ''
 	}
 }));
+vi.mock('./config', () => cfgMock);
 
 async function freshUps() {
 	vi.resetModules();
@@ -66,7 +71,14 @@ async function freshUps() {
 
 beforeEach(() => {
 	vi.clearAllMocks();
+	storeMock.clients = [
+		{ id: 'c1', name: 'box', shutdownOrder: 1, agentToken: 'super-secret' },
+		{ id: 'c2', name: 'pi', shutdownOrder: 2, agentToken: '' }
+	];
+	cfgMock.config.uiPassword = '';
+	cfgMock.config.apiToken = '';
 	h.readCapabilities.mockResolvedValue({ commands: [], rw: [] });
+	h.refreshReachability.mockResolvedValue(undefined);
 });
 
 describe('buildState', () => {
@@ -80,6 +92,17 @@ describe('buildState', () => {
 		expect(state.clients[1].hasAgentToken).toBe(false);
 		expect(state.settings.autoShutdownEnabled).toBe(true);
 		expect(state.policy.message).toBe('ok');
+	});
+
+	it('sorts clients by shutdownOrder then name tiebreaker', async () => {
+		storeMock.clients = [
+			{ id: 'c3', name: 'zeta', shutdownOrder: 10, agentToken: '' },
+			{ id: 'c1', name: 'alpha', shutdownOrder: 10, agentToken: '' },
+			{ id: 'c2', name: 'beta', shutdownOrder: 5, agentToken: '' }
+		];
+		const ups = await freshUps();
+		const names = ups.buildState().clients.map((c) => c.name);
+		expect(names).toEqual(['beta', 'alpha', 'zeta']);
 	});
 });
 
@@ -128,6 +151,80 @@ describe('poll', () => {
 		const ups = await freshUps();
 		await ups.pollNow();
 		expect(ups.getCapabilities()).toEqual({ commands: ['beeper.disable'], rw: [] });
+	});
+
+	it('populates all snapshot fields, supports ups.* metadata fallbacks, and maps non-numeric strings to null', async () => {
+		h.readVars.mockResolvedValue({
+			'ups.status': 'OL',
+			'battery.charge': '88',
+			'battery.runtime': 'not-a-number',
+			'ups.load': '22',
+			'ups.realpower.nominal': '900',
+			'input.voltage': '121.2',
+			'output.voltage': '120.0',
+			'battery.voltage': '27.4',
+			'ups.beeper.status': 'muted',
+			'ups.test.result': 'Done and passed',
+			'ups.model': 'FallbackModel',
+			'ups.mfr': 'FallbackMfr',
+			'ups.serial': 'SER-1'
+		});
+		const ups = await freshUps();
+		await ups.pollNow();
+		const snap = ups.getSnapshot()!;
+		expect(snap.charge).toBe(88);
+		expect(snap.runtime).toBeNull();
+		expect(snap.load).toBe(22);
+		expect(snap.realpowerNominal).toBe(900);
+		expect(snap.inputVoltage).toBe(121.2);
+		expect(snap.outputVoltage).toBe(120);
+		expect(snap.batteryVoltage).toBe(27.4);
+		expect(snap.beeper).toBe('muted');
+		expect(snap.testResult).toBe('Done and passed');
+		expect(snap.model).toBe('FallbackModel');
+		expect(snap.mfr).toBe('FallbackMfr');
+		expect(snap.serial).toBe('SER-1');
+	});
+
+	it('preserves static metadata on failed poll while nulling live voltages and load', async () => {
+		h.readVars.mockResolvedValueOnce({
+			'ups.status': 'OL',
+			'battery.charge': '90',
+			'battery.runtime': '1200',
+			'ups.load': '30',
+			'ups.realpower.nominal': '900',
+			'input.voltage': '120',
+			'output.voltage': '120',
+			'battery.voltage': '27',
+			'device.model': 'CP1500',
+			'device.mfr': 'CyberPower',
+			'device.serial': 'ABC'
+		});
+		const ups = await freshUps();
+		await ups.pollNow();
+
+		h.readVars.mockRejectedValueOnce(new Error('upsd gone'));
+		await ups.pollNow();
+		const snap = ups.getSnapshot()!;
+		expect(snap.reachable).toBe(false);
+		expect(snap.model).toBe('CP1500');
+		expect(snap.mfr).toBe('CyberPower');
+		expect(snap.serial).toBe('ABC');
+		expect(snap.realpowerNominal).toBe(900);
+		expect(snap.charge).toBe(90);
+		expect(snap.load).toBeNull();
+		expect(snap.inputVoltage).toBeNull();
+		expect(snap.outputVoltage).toBeNull();
+		expect(snap.batteryVoltage).toBeNull();
+	});
+
+	it('treats refreshReachability errors as non-fatal during poll', async () => {
+		h.readVars.mockResolvedValue({ 'ups.status': 'OL' });
+		h.refreshReachability.mockRejectedValueOnce(new Error('probe exploded'));
+		const ups = await freshUps();
+		await expect(ups.pollNow()).resolves.toBeUndefined();
+		expect(h.evaluate).toHaveBeenCalledOnce();
+		expect(busMock.publishState).toHaveBeenCalledOnce();
 	});
 });
 
@@ -188,6 +285,22 @@ describe('control operations', () => {
 		expect(h.runCommand).not.toHaveBeenCalled();
 		expect(h.setVariable).not.toHaveBeenCalled();
 	});
+
+	it('lazy-loads capabilities and triggers a follow-up poll on control operations', async () => {
+		h.readVars.mockResolvedValue({ 'ups.status': 'OL' });
+		h.readCapabilities.mockResolvedValue({
+			commands: ['beeper.mute'],
+			rw: [{ name: 'battery.charge.low', value: '10' }]
+		});
+		const ups = await freshUps();
+		await ups.runControlCommand('beeper.mute');
+		expect(h.readCapabilities).toHaveBeenCalledTimes(1);
+		expect(h.readVars).toHaveBeenCalledTimes(1);
+
+		await ups.setControlVariable('battery.charge.low', '20');
+		expect(h.readCapabilities).toHaveBeenCalledTimes(1); // cached
+		expect(h.readVars).toHaveBeenCalledTimes(2);
+	});
 });
 
 describe('polling concurrency, capability logging, and lifecycle', () => {
@@ -231,6 +344,31 @@ describe('polling concurrency, capability logging, and lifecycle', () => {
 			ups.stop();
 			await vi.advanceTimersByTimeAsync(15_000);
 			expect(h.readVars.mock.calls.length).toBe(callsAfterStart);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('start() is idempotent and warns when dashboard password is set without SENTINEL_API_TOKEN', async () => {
+		vi.useFakeTimers();
+		try {
+			cfgMock.config.uiPassword = 'secret';
+			cfgMock.config.apiToken = '';
+			h.readVars.mockResolvedValue({ 'ups.status': 'OL' });
+			const ups = await freshUps();
+			ups.start();
+			ups.start();
+			await vi.advanceTimersByTimeAsync(0);
+
+			const startLogs = busMock.log.mock.calls.filter(([, msg]) =>
+				String(msg).includes('Starting UPS poller')
+			);
+			expect(startLogs).toHaveLength(1);
+			expect(busMock.log).toHaveBeenCalledWith(
+				'warn',
+				expect.stringContaining('SENTINEL_API_TOKEN is empty')
+			);
+			ups.stop();
 		} finally {
 			vi.useRealTimers();
 		}

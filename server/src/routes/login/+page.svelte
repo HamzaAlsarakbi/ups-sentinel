@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { loginErrorMessage, sanitizeRedirect } from '$lib/ui';
 
 	let password = $state('');
 	let err = $state('');
@@ -8,9 +9,7 @@
 
 	onMount(() => {
 		const p = new URLSearchParams(location.search).get('redirect');
-		// Only honour internal paths ("/foo"), never "//host" or "https://host",
-		// so a crafted ?redirect= can't bounce a signed-in user to another site.
-		if (p && p.startsWith('/') && !p.startsWith('//')) redirectTo = p;
+		redirectTo = sanitizeRedirect(p);
 	});
 
 	async function submit(e: Event) {
@@ -28,13 +27,7 @@
 				location.href = redirectTo;
 				return;
 			}
-			if (res.status === 429) {
-				err = 'Too many failed attempts. Wait a minute and try again.';
-			} else if (res.status === 401) {
-				err = 'Incorrect password';
-			} else {
-				err = `Sign in failed (HTTP ${res.status})`;
-			}
+			err = loginErrorMessage(res.status);
 		} catch {
 			err = 'Network error. Could not reach the server.';
 		} finally {

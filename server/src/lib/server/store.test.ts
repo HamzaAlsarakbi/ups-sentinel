@@ -1,20 +1,34 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
 
 let tmpDir: string;
+const createdDirs: string[] = [];
+
+function mkTmpDir(): string {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sentinel-store-'));
+	createdDirs.push(dir);
+	return dir;
+}
 
 /** Fresh store module backed by an isolated temp data dir (clears the cache). */
 async function freshStore() {
 	vi.resetModules();
-	tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sentinel-store-'));
+	tmpDir = mkTmpDir();
 	vi.doMock('./config', () => ({ config: { dataDir: tmpDir } }));
 	return import('./store');
 }
 
 beforeEach(() => {
 	vi.resetModules();
+});
+
+afterEach(() => {
+	vi.restoreAllMocks();
+	for (const dir of createdDirs.splice(0)) {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
 });
 
 describe('settings', () => {
@@ -103,7 +117,7 @@ describe('persistence', () => {
 
 	it('falls back to defaults when the data file is corrupt and backs it up', async () => {
 		const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sentinel-store-'));
+		tmpDir = mkTmpDir();
 		fs.writeFileSync(path.join(tmpDir, 'sentinel.json'), '{ not valid json');
 		vi.resetModules();
 		vi.doMock('./config', () => ({ config: { dataDir: tmpDir } }));
@@ -202,5 +216,95 @@ describe('validation and sanitization', () => {
 		const pub = sanitizeClient(pi);
 		expect('agentToken' in pub).toBe(false);
 		expect(pub.hasAgentToken).toBe(true);
+	});
+
+	it('validates addClient non-object, IPv6, overlong host, wolPort, shutdownOrder, shutdownDelaySec, and enabled', async () => {
+		const { addClient, ValidationError } = await freshStore();
+
+		await expect(addClient(null as unknown as { name: string })).rejects.toBeInstanceOf(
+			ValidationError
+		);
+		await expect(addClient([] as unknown as { name: string })).rejects.toBeInstanceOf(
+			ValidationError
+		);
+
+		const v6 = await addClient({ name: 'v6box', ip: '::1' });
+		expect(v6.ip).toBe('::1');
+
+		await expect(addClient({ name: 'badv6', ip: '::1::2' })).rejects.toBeInstanceOf(
+			ValidationError
+		);
+		await expect(addClient({ name: 'toolong', ip: 'a'.repeat(254) })).rejects.toBeInstanceOf(
+			ValidationError
+		);
+		await expect(addClient({ name: 'badwol', ip: '10.0.0.1', wolPort: 0 })).rejects.toBeInstanceOf(
+			ValidationError
+		);
+		await expect(
+			addClient({ name: 'badwol2', ip: '10.0.0.1', wolPort: 9.5 })
+		).rejects.toBeInstanceOf(ValidationError);
+		await expect(
+			addClient({ name: 'badorder', ip: '10.0.0.1', shutdownOrder: 1.5 })
+		).rejects.toBeInstanceOf(ValidationError);
+		await expect(
+			addClient({ name: 'badorder2', ip: '10.0.0.1', shutdownOrder: 2_000_000 })
+		).rejects.toBeInstanceOf(ValidationError);
+		await expect(
+			addClient({ name: 'baddelay', ip: '10.0.0.1', shutdownDelaySec: 3601 })
+		).rejects.toBeInstanceOf(ValidationError);
+		await expect(
+			addClient({ name: 'badenabled', ip: '10.0.0.1', enabled: 'true' as unknown as boolean })
+		).rejects.toBeInstanceOf(ValidationError);
+	});
+
+	it('validates updateClient patches, strips unknown keys, and returns defensive copies', async () => {
+		const { addClient, updateClient, getClient, getClients, getSettings, ValidationError } =
+			await freshStore();
+		const c = await addClient({ name: 'box', mac: '01:02:03:04:05:06', ip: '10.0.0.2' });
+
+		await expect(updateClient(c.id, { mac: '', ip: '' })).rejects.toBeInstanceOf(ValidationError);
+		await expect(updateClient(c.id, { broadcastAddr: 'bad host' })).rejects.toBeInstanceOf(
+			ValidationError
+		);
+		await expect(
+			updateClient(c.id, null as unknown as Record<string, unknown>)
+		).rejects.toBeInstanceOf(ValidationError);
+
+		const updated = await updateClient(c.id, {
+			name: 'box-2',
+			extraField: 'drop'
+		} as Record<string, unknown>);
+		expect(updated?.name).toBe('box-2');
+		expect('extraField' in (updated ?? {})).toBe(false);
+
+		// Defensive copies: mutating returned objects must not mutate store cache.
+		const single = getClient(c.id)!;
+		single.name = 'mutated';
+		expect(getClient(c.id)?.name).toBe('box-2');
+
+		const list = getClients();
+		list[0].name = 'mutated-list';
+		expect(getClients()[0].name).toBe('box-2');
+
+		const settings = getSettings();
+		settings.onBatteryGraceSec = 9999;
+		expect(getSettings().onBatteryGraceSec).toBe(120);
+	});
+
+	it('recovers persistQueue after a write failure and cleans up leftover .tmp files', async () => {
+		const fsp = await import('node:fs/promises');
+		const { addClient, getClients } = await freshStore();
+
+		const renameSpy = vi.spyOn(fsp.default, 'rename').mockRejectedValueOnce(new Error('ENOSPC'));
+
+		await expect(addClient({ name: 'fail-once', ip: '10.0.0.10' })).rejects.toThrow('ENOSPC');
+		expect(fs.readdirSync(tmpDir).filter((f) => f.endsWith('.tmp'))).toEqual([]);
+
+		renameSpy.mockRestore();
+
+		// Subsequent save succeeds even though the previous queued write rejected.
+		await addClient({ name: 'after-recovery', ip: '10.0.0.11' });
+		expect(getClients().some((c) => c.name === 'after-recovery')).toBe(true);
+		expect(fs.existsSync(path.join(tmpDir, 'sentinel.json'))).toBe(true);
 	});
 });

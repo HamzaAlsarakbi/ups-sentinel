@@ -96,6 +96,18 @@ describe('recordHeartbeat', () => {
 		getClient.mockReturnValue(c);
 		expect(recordHeartbeat(c.id, 'much-longer-token')).toBe(false);
 	});
+
+	it('rejects heartbeat when stored agentToken is empty and preserves agentVersion when omitted', () => {
+		const emptyTok = mkClient({ agentToken: '' });
+		getClient.mockReturnValue(emptyTok);
+		expect(recordHeartbeat(emptyTok.id, '')).toBe(false);
+
+		const c = mkClient({ agentToken: 'tok' });
+		getClient.mockReturnValue(c);
+		expect(recordHeartbeat(c.id, 'tok', '1.0.0')).toBe(true);
+		expect(recordHeartbeat(c.id, 'tok')).toBe(true);
+		expect(statusOf(c).agentVersion).toBe('1.0.0');
+	});
 });
 
 describe('statusOf', () => {
@@ -184,6 +196,14 @@ describe('wake', () => {
 		const c = mkClient({ broadcastAddr: '192.168.1.255', wolPort: 7 });
 		await wake(c);
 		expect(sendMagicPacket).toHaveBeenCalledWith(c.mac, { address: '192.168.1.255', port: 7 });
+		expect(statusOf(c).lastWakeAt).toBeTypeOf('number');
+	});
+
+	it('falls back to default broadcast address and port 9 when unset', async () => {
+		const c = mkClient({ broadcastAddr: '', wolPort: 0 });
+		await wake(c);
+		expect(sendMagicPacket).toHaveBeenCalledWith(c.mac, { address: '255.255.255.255', port: 9 });
+		expect(statusOf(c).lastWakeAt).toBeTypeOf('number');
 	});
 });
 
@@ -220,6 +240,27 @@ describe('shutdown', () => {
 		});
 		vi.stubGlobal('fetch', fetchMock);
 		await expect(shutdown(mkClient())).rejects.toThrow(/503/);
+		vi.unstubAllGlobals();
+	});
+
+	it('handles res.text() failure and network/abort errors cleanly', async () => {
+		vi.stubGlobal(
+			'fetch',
+			vi.fn().mockResolvedValue({
+				ok: false,
+				status: 500,
+				text: async () => Promise.reject(new Error('stream broken'))
+			})
+		);
+		await expect(shutdown(mkClient())).rejects.toThrow('agent returned 500');
+
+		vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('EHOSTUNREACH')));
+		await expect(shutdown(mkClient())).rejects.toThrow('EHOSTUNREACH');
+
+		const abortErr = new Error('aborted');
+		abortErr.name = 'AbortError';
+		vi.stubGlobal('fetch', vi.fn().mockRejectedValue(abortErr));
+		await expect(shutdown(mkClient())).rejects.toThrow('aborted');
 		vi.unstubAllGlobals();
 	});
 });
@@ -285,6 +326,31 @@ describe('ping', () => {
 		const r = await ping(mkClient());
 		expect(r.ok).toBe(false);
 		expect(r.error).toBe('timed out');
+	});
+
+	it('extracts err.cause.code on fetch failure and tolerates malformed 200 JSON body', async () => {
+		const causeErr = Object.assign(new Error('fetch failed'), {
+			cause: { code: 'EHOSTUNREACH' }
+		});
+		vi.stubGlobal('fetch', vi.fn().mockRejectedValue(causeErr));
+		const failed = await ping(mkClient());
+		expect(failed.ok).toBe(false);
+		expect(failed.error).toBe('EHOSTUNREACH');
+
+		vi.stubGlobal(
+			'fetch',
+			vi.fn().mockResolvedValue({
+				ok: true,
+				status: 200,
+				json: async () => Promise.reject(new SyntaxError('bad json'))
+			})
+		);
+		const c = mkClient();
+		const okRes = await ping(c);
+		expect(okRes.ok).toBe(true);
+		expect(okRes.version).toBeNull();
+		expect(okRes.hostname).toBeNull();
+		expect(statusOf(c).reachable).toBe(true);
 	});
 
 	it('brackets IPv6 hosts and rejects malformed host/port in shutdown and ping', async () => {

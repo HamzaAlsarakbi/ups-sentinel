@@ -57,4 +57,12 @@ describe('/api/settings', () => {
 		expect(h.publishState).toHaveBeenCalledOnce();
 		await expect(res.json()).resolves.toEqual({ autoShutdownEnabled: false });
 	});
+
+	it('rethrows non-ValidationError failures from updateSettings', async () => {
+		h.updateSettings.mockRejectedValueOnce(new Error('disk error'));
+		const req = {
+			request: { json: async () => ({ autoShutdownEnabled: false }) }
+		} as unknown as Parameters<typeof PATCH>[0];
+		await expect(PATCH(req)).rejects.toThrow('disk error');
+	});
 });

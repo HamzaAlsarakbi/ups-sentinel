@@ -18,12 +18,14 @@ describe('POST /api/clients/[id]/ping', () => {
 		h.getClient.mockReturnValue(undefined);
 		await expect(POST(mkEvent())).rejects.toMatchObject({ status: 404 });
 		expect(h.ping).not.toHaveBeenCalled();
+		expect(h.publishState).not.toHaveBeenCalled();
 	});
 
 	it('400s when the client has no IP', async () => {
 		h.getClient.mockReturnValue({ id: 'abc', name: 'box', ip: '' });
 		await expect(POST(mkEvent())).rejects.toMatchObject({ status: 400 });
 		expect(h.ping).not.toHaveBeenCalled();
+		expect(h.publishState).not.toHaveBeenCalled();
 	});
 
 	it('returns the ping result for a reachable agent', async () => {
@@ -39,6 +41,7 @@ describe('POST /api/clients/[id]/ping', () => {
 		});
 		const res = await POST(mkEvent());
 		expect(h.ping).toHaveBeenCalledWith(client);
+		expect(h.publishState).toHaveBeenCalledOnce();
 		expect(res.status).toBe(200);
 		await expect(res.json()).resolves.toMatchObject({ ok: true, latencyMs: 12, version: '1.0.0' });
 	});
@@ -54,6 +57,7 @@ describe('POST /api/clients/[id]/ping', () => {
 			error: 'timed out'
 		});
 		const res = await POST(mkEvent());
+		expect(h.publishState).toHaveBeenCalledOnce();
 		expect(res.status).toBe(200);
 		await expect(res.json()).resolves.toMatchObject({ ok: false, error: 'timed out' });
 	});

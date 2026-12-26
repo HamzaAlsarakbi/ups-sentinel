@@ -7,13 +7,14 @@ let settings: Settings;
 let clients: Client[];
 const shutdownMock = vi.fn().mockResolvedValue(undefined);
 const execMock = vi.fn((_cmd: string, cb?: (e: Error | null) => void) => cb?.(null));
+const logMock = vi.fn();
 
 let now = 0;
 
 async function freshPolicy() {
 	vi.resetModules();
 	vi.doMock('./config', () => ({ config: cfg }));
-	vi.doMock('./events', () => ({ bus: { log: vi.fn() } }));
+	vi.doMock('./events', () => ({ bus: { log: logMock } }));
 	vi.doMock('./store', () => ({ getSettings: () => settings, getClients: () => clients }));
 	vi.doMock('./clients', () => ({ shutdown: shutdownMock }));
 	vi.doMock('node:child_process', () => ({ exec: execMock }));
@@ -225,5 +226,111 @@ describe('evaluate — triggers', () => {
 
 		evaluate(snap({ reachable: true, online: false, onBattery: false }));
 		expect(getPolicyState().onBatterySince).toBe(startedAt);
+	});
+
+	it('continues shutting down remaining clients when one client shutdown rejects', async () => {
+		const first = mkClient({ name: 'first', shutdownOrder: 1 });
+		const second = mkClient({ name: 'second', shutdownOrder: 2 });
+		clients = [first, second];
+		shutdownMock.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(undefined);
+		settings = defaultSettings({ onBatteryGraceSec: 9999 });
+		const { evaluate } = await freshPolicy();
+
+		evaluate(snap({ onBattery: true, lowBattery: true }));
+		await vi.waitFor(() => expect(shutdownMock).toHaveBeenCalledTimes(2));
+		expect((shutdownMock.mock.calls[1][0] as Client).name).toBe('second');
+	});
+
+	it('skips exec when shutdownSelf is true with empty SELF_SHUTDOWN_CMD, and logs error when exec fails', async () => {
+		cfg.selfShutdownCmd = '';
+		settings = defaultSettings({ onBatteryGraceSec: 9999, shutdownSelf: true });
+		clients = [mkClient()];
+		const policy1 = await freshPolicy();
+		policy1.evaluate(snap({ onBattery: true, lowBattery: true }));
+		await vi.waitFor(() =>
+			expect(logMock).toHaveBeenCalledWith(
+				'warn',
+				expect.stringContaining('SELF_SHUTDOWN_CMD is not set')
+			)
+		);
+		expect(execMock).not.toHaveBeenCalled();
+
+		vi.clearAllMocks();
+		cfg.selfShutdownCmd = '/sbin/poweroff';
+		execMock.mockImplementationOnce((_cmd: string, cb?: (e: Error | null) => void) =>
+			cb?.(new Error('EPERM'))
+		);
+		const policy2 = await freshPolicy();
+		policy2.evaluate(snap({ onBattery: true, lowBattery: true }));
+		await vi.waitFor(() =>
+			expect(logMock).toHaveBeenCalledWith('error', expect.stringContaining('EPERM'))
+		);
+	});
+
+	it('does not duplicate-trigger during the same outage', async () => {
+		settings = defaultSettings({ onBatteryGraceSec: 9999 });
+		clients = [mkClient()];
+		const { evaluate } = await freshPolicy();
+
+		evaluate(snap({ onBattery: true, lowBattery: true }));
+		await vi.waitFor(() => expect(shutdownMock).toHaveBeenCalledTimes(1));
+
+		evaluate(snap({ onBattery: true, lowBattery: true }));
+		evaluate(snap({ onBattery: true, lowBattery: true }));
+		await Promise.resolve();
+		expect(shutdownMock).toHaveBeenCalledTimes(1);
+	});
+
+	it('ignores LB when triggerOnLowBattery is false, disables 0 thresholds, and ignores null charge/runtime', async () => {
+		settings = defaultSettings({
+			onBatteryGraceSec: 9999,
+			triggerOnLowBattery: false,
+			chargeThresholdPct: 0,
+			runtimeThresholdSec: 0
+		});
+		clients = [mkClient()];
+		const { evaluate } = await freshPolicy();
+
+		evaluate(snap({ onBattery: true, lowBattery: true, charge: 0, runtime: 0 }));
+		await Promise.resolve();
+		expect(shutdownMock).not.toHaveBeenCalled();
+
+		settings = defaultSettings({
+			onBatteryGraceSec: 9999,
+			triggerOnLowBattery: false,
+			chargeThresholdPct: 50,
+			runtimeThresholdSec: 600
+		});
+		evaluate(snap({ onBattery: true, charge: null, runtime: null }));
+		await Promise.resolve();
+		expect(shutdownMock).not.toHaveBeenCalled();
+	});
+
+	it('aborts before sleep and next client when power returns while a shutdown call is in-flight', async () => {
+		let resolveFirst!: () => void;
+		shutdownMock.mockImplementationOnce(
+			() =>
+				new Promise<void>((r) => {
+					resolveFirst = r;
+				})
+		);
+		const first = mkClient({ name: 'first', shutdownOrder: 1, shutdownDelaySec: 30 });
+		const second = mkClient({ name: 'second', shutdownOrder: 2, shutdownDelaySec: 0 });
+		clients = [first, second];
+		settings = defaultSettings({ onBatteryGraceSec: 9999 });
+		const { evaluate, getPolicyState } = await freshPolicy();
+
+		evaluate(snap({ onBattery: true, lowBattery: true }));
+		await vi.waitFor(() => expect(shutdownMock).toHaveBeenCalledTimes(1));
+
+		// Power returns while first shutdown() promise is still pending.
+		evaluate(snap({ online: true, onBattery: false }));
+		resolveFirst();
+
+		await vi.waitFor(() =>
+			expect(logMock).toHaveBeenCalledWith('info', expect.stringContaining('aborted'))
+		);
+		expect(shutdownMock).toHaveBeenCalledTimes(1);
+		expect(getPolicyState().message).toBe('On line power');
 	});
 });

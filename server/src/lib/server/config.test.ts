@@ -62,6 +62,23 @@ describe('string parsing', () => {
 		expect((await loadConfig({ NUT_UPS: 'cyberpower' })).nut.ups).toBe('cyberpower');
 		expect((await loadConfig({ NUT_UPS: '' })).nut.ups).toBe('ups');
 	});
+
+	it('reads NUT connection, auth, and host shutdown string settings', async () => {
+		const cfg = await loadConfig({
+			NUT_HOST: '10.0.0.5',
+			NUT_USER: 'monuser',
+			NUT_PASS: 'monpass',
+			SENTINEL_PASSWORD: 'ui-secret',
+			SENTINEL_API_TOKEN: 'hook-token',
+			SELF_SHUTDOWN_CMD: '/sbin/shutdown -h now'
+		});
+		expect(cfg.nut.host).toBe('10.0.0.5');
+		expect(cfg.nut.username).toBe('monuser');
+		expect(cfg.nut.password).toBe('monpass');
+		expect(cfg.uiPassword).toBe('ui-secret');
+		expect(cfg.apiToken).toBe('hook-token');
+		expect(cfg.selfShutdownCmd).toBe('/sbin/shutdown -h now');
+	});
 });
 
 describe('integer parsing', () => {
@@ -89,6 +106,14 @@ describe('integer parsing', () => {
 		expect((await loadConfig({ POLL_INTERVAL_MS: '500' })).pollIntervalMs).toBe(500);
 		expect((await loadConfig({ HEARTBEAT_TIMEOUT_MS: '999' })).heartbeatTimeoutMs).toBe(45000);
 		expect((await loadConfig({ HEARTBEAT_TIMEOUT_MS: '1000' })).heartbeatTimeoutMs).toBe(1000);
+	});
+
+	it('accepts whitespace-padded integers and falls back on unsafe integer overflow', async () => {
+		expect((await loadConfig({ NUT_PORT: '  3494  ' })).nut.port).toBe(3494);
+		expect((await loadConfig({ POLL_INTERVAL_MS: ' 2500 ' })).pollIntervalMs).toBe(2500);
+		expect((await loadConfig({ POLL_INTERVAL_MS: '9999999999999999999999' })).pollIntervalMs).toBe(
+			3000
+		);
 	});
 });
 

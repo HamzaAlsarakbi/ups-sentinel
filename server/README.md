@@ -15,8 +15,8 @@ pnpm dev            # start Vite dev server
 pnpm check          # svelte-kit sync + svelte-check type check
 pnpm lint           # run ESLint
 pnpm format:check   # check Prettier formatting
-pnpm test           # run Vitest suite
-pnpm test:coverage  # run Vitest suite with v8 coverage (80% threshold)
+pnpm test           # run Vitest server and UI test suites
+pnpm test:coverage  # run Vitest suites with v8 coverage (80% threshold)
 pnpm build          # build production bundle with @sveltejs/adapter-node
 pnpm start          # run node build
 ```
@@ -27,6 +27,7 @@ pnpm start          # run node build
 | ----------------------------- | ----------------------------------------------------------------------------------------------------- |
 | `src/hooks.server.ts`         | Session auth guard, redirects, and HTTP security headers                                              |
 | `src/lib/types.ts`            | Shared types (`UpsSnapshot`, `Client`, `PublicClient`, `Settings`, `SentinelState`)                   |
+| `src/lib/ui.ts`               | Pure frontend formatting, badge, redirect, client payload, and clipboard helpers                      |
 | `src/lib/server/config.ts`    | Environment variable parsing and bounds validation                                                    |
 | `src/lib/server/auth.ts`      | Constant-time comparisons, 30-day session store (1000 cap), login rate limiter, NUT hook bearer check |
 | `src/lib/server/http.ts`      | Strict and best-effort JSON object request body readers                                               |

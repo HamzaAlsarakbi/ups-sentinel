@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -27,21 +28,26 @@ import (
 const version = "0.1.0"
 
 type config struct {
-	listen       string
-	token        string
-	serverURL    string
-	clientID     string
-	shutdownCmd  string
-	heartbeat    time.Duration
-	dryRun       bool
-	shuttingDown atomic.Bool
+	listen        string
+	token         string
+	serverURL     string
+	clientID      string
+	shutdownCmd   string
+	heartbeat     time.Duration
+	dryRun        bool
+	shutdownDelay time.Duration
+	shuttingDown  atomic.Bool
 }
 
-func envOr(key, fallback string) string {
-	if v := os.Getenv(key); v != "" {
+func envOrWith(getenv func(string) string, key, fallback string) string {
+	if v := getenv(key); v != "" {
 		return v
 	}
 	return fallback
+}
+
+func envOr(key, fallback string) string {
+	return envOrWith(os.Getenv, key, fallback)
 }
 
 func parseBool(v string) bool {
@@ -63,24 +69,35 @@ func validateConfig(c *config) error {
 	return nil
 }
 
-func loadConfig() *config {
+func parseConfig(args []string, getenv func(string) string) (*config, error) {
 	c := &config{}
-	flag.StringVar(&c.listen, "listen", envOr("AGENT_LISTEN", ":8765"), "address to listen on")
-	flag.StringVar(&c.token, "token", envOr("AGENT_TOKEN", ""), "bearer token required for shutdown (and heartbeat auth)")
-	flag.StringVar(&c.serverURL, "server", envOr("AGENT_SERVER", ""), "Sentinel server base URL, e.g. http://golem:3000")
-	flag.StringVar(&c.clientID, "id", envOr("AGENT_ID", ""), "this client's id as registered in Sentinel")
-	flag.StringVar(&c.shutdownCmd, "shutdown-cmd", envOr("AGENT_SHUTDOWN_CMD", "systemctl poweroff"), "command to run on shutdown")
-	hb := envOr("AGENT_HEARTBEAT", "15s")
-	flag.StringVar(&hb, "heartbeat", hb, "heartbeat interval (e.g. 15s)")
-	flag.BoolVar(&c.dryRun, "dry-run", parseBool(os.Getenv("AGENT_DRY_RUN")), "log the shutdown command instead of running it")
-	flag.Parse()
+	fs := flag.NewFlagSet("ups-sentinel-agent", flag.ContinueOnError)
+	fs.StringVar(&c.listen, "listen", envOrWith(getenv, "AGENT_LISTEN", ":8765"), "address to listen on")
+	fs.StringVar(&c.token, "token", envOrWith(getenv, "AGENT_TOKEN", ""), "bearer token required for shutdown (and heartbeat auth)")
+	fs.StringVar(&c.serverURL, "server", envOrWith(getenv, "AGENT_SERVER", ""), "Sentinel server base URL, e.g. http://golem:3000")
+	fs.StringVar(&c.clientID, "id", envOrWith(getenv, "AGENT_ID", ""), "this client's id as registered in Sentinel")
+	fs.StringVar(&c.shutdownCmd, "shutdown-cmd", envOrWith(getenv, "AGENT_SHUTDOWN_CMD", "systemctl poweroff"), "command to run on shutdown")
+	hb := envOrWith(getenv, "AGENT_HEARTBEAT", "15s")
+	fs.StringVar(&hb, "heartbeat", hb, "heartbeat interval (e.g. 15s)")
+	fs.BoolVar(&c.dryRun, "dry-run", parseBool(getenv("AGENT_DRY_RUN")), "log the shutdown command instead of running it")
+	if err := fs.Parse(args); err != nil {
+		return nil, err
+	}
 
 	d, err := time.ParseDuration(hb)
 	if err != nil {
-		log.Fatalf("invalid heartbeat interval %q: %v", hb, err)
+		return nil, fmt.Errorf("invalid heartbeat interval %q: %w", hb, err)
 	}
 	c.heartbeat = d
 	if err := validateConfig(c); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+func loadConfig() *config {
+	c, err := parseConfig(os.Args[1:], os.Getenv)
+	if err != nil {
 		log.Fatal(err)
 	}
 	return c
@@ -126,8 +143,12 @@ func (c *config) handleShutdown(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "dryRun": c.dryRun})
 
 	// Run after the response is flushed so the server gets confirmation.
+	delay := c.shutdownDelay
+	if delay <= 0 {
+		delay = 1 * time.Second
+	}
 	go func() {
-		time.Sleep(1 * time.Second)
+		time.Sleep(delay)
 		parts := strings.Fields(c.shutdownCmd)
 		if len(parts) == 0 {
 			log.Print("empty shutdown command, nothing to do")
@@ -210,16 +231,14 @@ func (c *config) heartbeatLoop(ctx context.Context) {
 	}
 }
 
-func main() {
-	c := loadConfig()
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
+func (c *config) newHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/shutdown", c.handleShutdown)
 	mux.HandleFunc("/status", handleStatus)
+	return mux
+}
 
+func (c *config) run(ctx context.Context, ln net.Listener) error {
 	if c.serverURL != "" && c.clientID != "" {
 		go c.heartbeatLoop(ctx)
 		log.Printf("heartbeat -> %s every %s (id=%s)", c.serverURL, c.heartbeat, c.clientID)
@@ -231,7 +250,7 @@ func main() {
 
 	srv := &http.Server{
 		Addr:              c.listen,
-		Handler:           mux,
+		Handler:           c.newHandler(),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      10 * time.Second,
@@ -241,8 +260,8 @@ func main() {
 
 	errCh := make(chan error, 1)
 	go func() {
-		log.Printf("ups-sentinel-agent %s listening on %s (shutdown: %q)", version, c.listen, c.shutdownCmd)
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		log.Printf("ups-sentinel-agent %s listening on %s (shutdown: %q)", version, ln.Addr(), c.shutdownCmd)
+		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
 		close(errCh)
@@ -250,16 +269,33 @@ func main() {
 
 	select {
 	case err := <-errCh:
-		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
+		return err
 	case <-ctx.Done():
 		log.Print("shutting down agent...")
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if err := srv.Shutdown(shutdownCtx); err != nil {
 			log.Printf("graceful shutdown error: %v", err)
+			return err
 		}
+		return nil
+	}
+}
+
+func main() {
+	c := loadConfig()
+
+	ln, err := net.Listen("tcp", c.listen)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	if err := c.run(ctx, ln); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
 	}
 }

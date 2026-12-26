@@ -8,14 +8,15 @@ on:
     tags: ["v*"]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
-# Cancel superseded runs on the same ref to save minutes.
+# Cancel superseded PR runs to save minutes, but never cancel main/tag publish runs.
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   # ghcr.io/<owner>/<repo>; metadata-action lowercases this automatically.
@@ -55,6 +56,69 @@ jobs:
 
       - run: pnpm build
 
+      - name: Smoke test production server
+        run: |
+          set -euo pipefail
+          DATA_DIR="$(mktemp -d)"
+          COOKIE_JAR="$(mktemp)"
+          HDRS="$(mktemp)"
+          BODY="$(mktemp)"
+          SERVER_PID=""
+          cleanup() {
+            if [ -n "$SERVER_PID" ]; then
+              kill -TERM "$SERVER_PID" 2>/dev/null || true
+              wait "$SERVER_PID" 2>/dev/null || true
+            fi
+            rm -rf "$DATA_DIR" "$COOKIE_JAR" "$HDRS" "$BODY"
+          }
+          trap cleanup EXIT
+
+          PORT=4173 HOST=127.0.0.1 DATA_DIR="$DATA_DIR" NUT_HOST=127.0.0.1 NUT_PORT=1 SENTINEL_PASSWORD=ci-secret \
+            node build &
+          SERVER_PID=$!
+
+          ready=0
+          for _ in $(seq 1 50); do
+            if curl -sS -o /dev/null http://127.0.0.1:4173/api/state 2>/dev/null; then
+              ready=1
+              break
+            fi
+            sleep 0.2
+          done
+          [ "$ready" -eq 1 ] || { echo "Server failed to start"; exit 1; }
+
+          # Unauthenticated GET /api/state -> 401 + security headers
+          code="$(curl -sS -D "$HDRS" -o "$BODY" -w '%{http_code}' http://127.0.0.1:4173/api/state)"
+          [ "$code" = "401" ] || { echo "Expected 401 on /api/state, got $code"; exit 1; }
+          grep -qi '^x-content-type-options: nosniff' "$HDRS"
+          grep -qi '^x-frame-options: DENY' "$HDRS"
+          grep -qi '^referrer-policy: same-origin' "$HDRS"
+
+          # Unauthenticated GET / -> 303 redirect to /login?redirect=%2F
+          code="$(curl -sS -D "$HDRS" -o /dev/null -w '%{http_code}' http://127.0.0.1:4173/)"
+          [ "$code" = "303" ] || { echo "Expected 303 on /, got $code"; exit 1; }
+          grep -qi '^location: /login?redirect=%2F' "$HDRS"
+
+          # Login -> 200 + sentinel_session cookie
+          code="$(curl -sS -D "$HDRS" -c "$COOKIE_JAR" -o "$BODY" -w '%{http_code}' \
+            -X POST http://127.0.0.1:4173/api/auth/login \
+            -H 'Content-Type: application/json' \
+            -d '{"password":"ci-secret"}')"
+          [ "$code" = "200" ] || { echo "Expected 200 on login, got $code"; exit 1; }
+          grep -qi '^set-cookie:.*sentinel_session=' "$HDRS"
+
+          # Authenticated GET /api/state -> 200 JSON with clients and settings
+          code="$(curl -sS -b "$COOKIE_JAR" -o "$BODY" -w '%{http_code}' http://127.0.0.1:4173/api/state)"
+          [ "$code" = "200" ] || { echo "Expected 200 on authed /api/state, got $code"; exit 1; }
+          node -e '
+            const fs = require("node:fs");
+            const data = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+            if (!Array.isArray(data.clients) || typeof data.settings !== "object" || !data.settings) {
+              console.error("Unexpected /api/state payload:", data);
+              process.exit(1);
+            }
+          ' "$BODY"
+
   test-agent:
     name: Agent fmt, vet, test, and cross-compile
     runs-on: ubuntu-latest
@@ -82,7 +146,13 @@ jobs:
 
       - run: go vet ./...
 
-      - run: go test -race -v ./...
+      - name: Test with race detector and coverage floor
+        run: |
+          go test -race -v -coverprofile=coverage.out ./...
+          go tool cover -func=coverage.out
+          total="$(go tool cover -func=coverage.out | awk '/^total:/ { sub(/%/, "", $3); print $3 }')"
+          echo "Total Go statement coverage: ${total}%"
+          awk -v cov="$total" 'BEGIN { exit (cov + 0 < 80.0) ? 1 : 0 }'
 
       # Cross-compile static binaries for x86_64 and Raspberry Pi targets.
       - run: CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o /dev/null ./...
@@ -91,12 +161,14 @@ jobs:
       - run: CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=6 go build -o /dev/null ./...
 
   lint-scripts:
-    name: Scripts shellcheck
+    name: Scripts shellcheck and tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - run: shellcheck deploy/agent-install.sh deploy/nut/sentinel-notify.sh
+      - run: shellcheck deploy/agent-install.sh deploy/nut/sentinel-notify.sh deploy/nut/sentinel-notify.test.sh
+
+      - run: sh deploy/nut/sentinel-notify.test.sh
 
   docker-build:
     name: Docker multi-arch build check

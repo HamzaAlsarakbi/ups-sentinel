@@ -73,4 +73,64 @@ describe('GET /api/stream', () => {
 		expect(listeners.size).toBe(0);
 		await res.body?.cancel().catch(() => {});
 	});
+
+	it('sends : ping keepalive every 20s and cleans up on sveltekit:shutdown', async () => {
+		vi.useFakeTimers();
+		try {
+			const ac = new AbortController();
+			const res = await GET({
+				request: { signal: ac.signal }
+			} as unknown as Parameters<typeof GET>[0]);
+			const reader = res.body!.getReader();
+			await reader.read(); // initial snapshot
+
+			await vi.advanceTimersByTimeAsync(20_000);
+			const ping = await reader.read();
+			expect(decoder.decode(ping.value)).toBe(': ping\n\n');
+
+			process.emit('sveltekit:shutdown' as NodeJS.Signals);
+			expect(listeners.size).toBe(0);
+			const end = await reader.read();
+			expect(end.done).toBe(true);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('cleans up when enqueue throws during a state broadcast', async () => {
+		const OrigReadableStream = globalThis.ReadableStream;
+		let capturedController: ReadableStreamDefaultController<Uint8Array> | null = null;
+		vi.stubGlobal(
+			'ReadableStream',
+			class extends OrigReadableStream<Uint8Array> {
+				constructor(underlyingSource?: UnderlyingDefaultSource<Uint8Array>) {
+					super({
+						start(controller) {
+							capturedController = controller;
+							return underlyingSource?.start?.(controller);
+						},
+						cancel(reason) {
+							return underlyingSource?.cancel?.(reason);
+						}
+					});
+				}
+			}
+		);
+		try {
+			const ac = new AbortController();
+			const res = await GET({
+				request: { signal: ac.signal }
+			} as unknown as Parameters<typeof GET>[0]);
+			expect(listeners.size).toBe(1);
+
+			vi.spyOn(capturedController!, 'enqueue').mockImplementationOnce(() => {
+				throw new Error('controller closed');
+			});
+			for (const fn of [...listeners]) fn({ ups: null, clients: [] });
+			expect(listeners.size).toBe(0);
+			await res.body?.cancel().catch(() => {});
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
 });

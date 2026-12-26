@@ -4,6 +4,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 const sent: Array<{ buf: Buffer; port: number; address: string }> = [];
 let sendError: Error | null = null;
 let broadcastError: Error | null = null;
+let closeError: Error | null = null;
 let emitSocketErrorOnSend = false;
 let closeCount = 0;
 
@@ -35,6 +36,7 @@ class FakeSocket {
 	}
 	close() {
 		closeCount++;
+		if (closeError) throw closeError;
 	}
 }
 
@@ -48,6 +50,7 @@ beforeEach(() => {
 	sent.length = 0;
 	sendError = null;
 	broadcastError = null;
+	closeError = null;
 	emitSocketErrorOnSend = false;
 	closeCount = 0;
 });
@@ -108,8 +111,17 @@ describe('sendMagicPacket', () => {
 	it('rejects invalid port or count <= 0', () => {
 		expect(() => sendMagicPacket('01:02:03:04:05:06', { port: 0 })).toThrow(/Invalid port/);
 		expect(() => sendMagicPacket('01:02:03:04:05:06', { port: 70000 })).toThrow(/Invalid port/);
+		expect(() => sendMagicPacket('01:02:03:04:05:06', { port: 9.5 })).toThrow(/Invalid port/);
 		expect(() => sendMagicPacket('01:02:03:04:05:06', { count: 0 })).toThrow(/Invalid count/);
 		expect(() => sendMagicPacket('01:02:03:04:05:06', { count: -2 })).toThrow(/Invalid count/);
+		expect(() => sendMagicPacket('01:02:03:04:05:06', { count: 1.5 })).toThrow(/Invalid count/);
+	});
+
+	it('defaults empty address to 255.255.255.255 and swallows socket.close() throws', async () => {
+		closeError = new Error('already closed');
+		await sendMagicPacket('01:02:03:04:05:06', { address: '', count: 1 });
+		expect(sent[0].address).toBe('255.255.255.255');
+		expect(closeCount).toBe(1);
 	});
 
 	it('guards against double socket.close() and setBroadcast errors', async () => {

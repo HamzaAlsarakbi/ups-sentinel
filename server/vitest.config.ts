@@ -1,22 +1,50 @@
-import { defineConfig } from 'vitest/config';
 import path from 'node:path';
+import { svelte } from '@sveltejs/vite-plugin-svelte';
+import { svelteTesting } from '@testing-library/svelte/vite';
+import { defineConfig } from 'vitest/config';
 
-// Standalone Vitest config (no SvelteKit plugin) — the suite covers server-side
-// logic that only depends on Node builtins and type-only `$lib/types` imports.
 export default defineConfig({
 	resolve: {
 		alias: {
 			$lib: path.resolve(__dirname, 'src/lib')
 		}
 	},
+	define: {
+		__BUILD_TIME__: JSON.stringify('2026-01-01T00:00:00.000Z')
+	},
 	test: {
-		environment: 'node',
-		include: ['src/**/*.{test,spec}.ts'],
+		projects: [
+			{
+				extends: true,
+				test: {
+					name: 'server',
+					environment: 'node',
+					include: ['src/**/*.test.ts'],
+					exclude: ['src/**/*.ui.test.ts']
+				}
+			},
+			{
+				extends: true,
+				plugins: [svelte(), svelteTesting()],
+				test: {
+					name: 'ui',
+					environment: 'happy-dom',
+					include: ['src/**/*.ui.test.ts'],
+					setupFiles: ['src/test-setup.ts']
+				}
+			}
+		],
 		coverage: {
 			provider: 'v8',
 			reporter: ['text', 'html'],
-			include: ['src/hooks.server.ts', 'src/lib/server/**/*.ts', 'src/routes/api/**/*.ts'],
-			exclude: ['src/lib/server/bootstrap.ts', '**/*.test.ts', '**/*.spec.ts'],
+			include: ['src/hooks.server.ts', 'src/lib/**/*.ts', 'src/routes/**/*.ts'],
+			exclude: [
+				'src/lib/types.ts',
+				'src/lib/index.ts',
+				'src/test-setup.ts',
+				'**/*.test.ts',
+				'**/*.spec.ts'
+			],
 			thresholds: {
 				lines: 80,
 				functions: 80,

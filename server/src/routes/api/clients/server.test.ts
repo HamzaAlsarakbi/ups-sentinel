@@ -102,4 +102,12 @@ describe('POST /api/clients', () => {
 		expect(body.hasAgentToken).toBe(true);
 		expect(body.ip).toBe('192.168.1.40');
 	});
+
+	it('rethrows non-ValidationError failures from addClient', async () => {
+		h.addClient.mockRejectedValueOnce(new Error('disk full'));
+		const req = {
+			request: { json: async () => ({ name: 'pi', ip: '192.168.1.40' }) }
+		} as unknown as Parameters<typeof POST>[0];
+		await expect(POST(req)).rejects.toThrow('disk full');
+	});
 });

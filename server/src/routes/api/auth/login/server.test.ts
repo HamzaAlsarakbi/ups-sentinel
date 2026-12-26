@@ -147,4 +147,20 @@ describe('POST /api/auth/login', () => {
 		expect(res.status).toBe(200);
 		expect(h.clearLoginFailures).toHaveBeenCalledWith('10.0.0.7');
 	});
+
+	it('falls back to "unknown" rate-limit key when getClientAddress throws', async () => {
+		h.authEnabled.mockReturnValue(true);
+		h.login.mockReturnValue(null);
+		const event = {
+			request: { json: async () => ({ password: 'bad' }) },
+			cookies: { set: vi.fn() },
+			getClientAddress: () => {
+				throw new Error('no client address');
+			}
+		} as unknown as Parameters<typeof POST>[0];
+
+		await expect(POST(event)).rejects.toMatchObject({ status: 401 });
+		expect(h.checkLoginRateLimit).toHaveBeenCalledWith('unknown');
+		expect(h.recordLoginFailure).toHaveBeenCalledWith('unknown');
+	});
 });

@@ -74,5 +74,18 @@ describe('POST /api/ups/control', () => {
 		const r2 = await POST(mkEvent({ variable: 'battery.charge.low', value: '15' }));
 		expect(r2.status).toBe(200);
 		expect(h.setControlVariable).toHaveBeenCalledWith('battery.charge.low', '15');
+
+		// Coerces numeric variable values to string.
+		h.setControlVariable.mockResolvedValueOnce(undefined);
+		const r3 = await POST(mkEvent({ variable: 'battery.charge.low', value: 25 }));
+		expect(r3.status).toBe(200);
+		expect(h.setControlVariable).toHaveBeenCalledWith('battery.charge.low', '25');
+	});
+
+	it('maps Invalid NUT errors to HTTP 400', async () => {
+		h.setControlVariable.mockRejectedValueOnce(new Error('Invalid NUT variable value'));
+		await expect(
+			POST(mkEvent({ variable: 'battery.charge.low', value: '10\nBAD' }))
+		).rejects.toMatchObject({ status: 400 });
 	});
 });

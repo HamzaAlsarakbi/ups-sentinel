@@ -56,4 +56,25 @@ describe('POST /api/ups/event', () => {
 		expect(logged.length).toBeLessThan(280);
 		expect(h.pollNow).toHaveBeenCalledOnce();
 	});
+
+	it('tolerates malformed JSON and formats logs without parens when message is omitted', async () => {
+		const malformedEvent = {
+			request: {
+				headers: new Headers({ authorization: 'Bearer ok' }),
+				json: async () => Promise.reject(new SyntaxError('bad json'))
+			}
+		} as unknown as Parameters<typeof POST>[0];
+
+		const r1 = await POST(malformedEvent);
+		expect(r1.status).toBe(200);
+		expect(h.log).toHaveBeenCalledWith('info', 'NUT event received: UNKNOWN');
+
+		vi.clearAllMocks();
+		h.checkApiToken.mockReturnValue(true);
+		h.pollNow.mockResolvedValue(undefined);
+
+		const r2 = await POST(mkEvent({ type: 'ONLINE' }));
+		expect(r2.status).toBe(200);
+		expect(h.log).toHaveBeenCalledWith('info', 'NUT event received: ONLINE');
+	});
 });

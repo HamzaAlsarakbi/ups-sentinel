@@ -111,6 +111,15 @@ describe('PATCH /api/clients/[id]', () => {
 		} as unknown as Parameters<typeof PATCH>[0];
 		await expect(PATCH(missing)).rejects.toMatchObject({ status: 404 });
 	});
+
+	it('rethrows non-ValidationError failures from updateClient', async () => {
+		h.updateClient.mockRejectedValueOnce(new Error('io error'));
+		const req = {
+			params: { id: 'c1' },
+			request: { json: async () => ({ name: 'x' }) }
+		} as unknown as Parameters<typeof PATCH>[0];
+		await expect(PATCH(req)).rejects.toThrow('io error');
+	});
 });
 
 describe('DELETE /api/clients/[id]', () => {

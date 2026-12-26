@@ -31,6 +31,22 @@ describe('log buffer', () => {
 		expect(log.length).toBeLessThanOrEqual(200);
 		expect(log.at(-1)!.msg).toBe('m249');
 	});
+
+	it('emits log events to listeners and returns a defensive copy from recentLog()', () => {
+		const onLog = vi.fn();
+		bus.on('log', onLog);
+		bus.log('warn', 'event-emitted');
+		bus.off('log', onLog);
+
+		expect(onLog).toHaveBeenCalledWith(
+			expect.objectContaining({ level: 'warn', msg: 'event-emitted' })
+		);
+
+		const copy = bus.recentLog();
+		const lenBefore = copy.length;
+		copy.pop();
+		expect(bus.recentLog()).toHaveLength(lenBefore);
+	});
 });
 
 describe('state pub/sub', () => {

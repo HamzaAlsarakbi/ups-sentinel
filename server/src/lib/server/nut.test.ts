@@ -5,10 +5,12 @@ import type { NutTarget } from './nut';
 // Scripted NUT server: each written command line maps to response line(s).
 let responder: (line: string, sock: FakeSocket) => string | string[] | null;
 let connectError: Error | null = null;
+let stallConnect = false;
 let lastSocket: FakeSocket | null = null;
 
 class FakeSocket extends EventEmitter {
 	written: string[] = [];
+	destroyed = false;
 	setEncoding() {}
 	write(s: string) {
 		const line = s.replace(/\n$/, '');
@@ -20,6 +22,7 @@ class FakeSocket extends EventEmitter {
 		}
 	}
 	destroy() {
+		this.destroyed = true;
 		this.emit('close');
 	}
 }
@@ -29,10 +32,12 @@ vi.mock('node:net', () => ({
 		createConnection: () => {
 			const s = new FakeSocket();
 			lastSocket = s;
-			queueMicrotask(() => {
-				if (connectError) s.emit('error', connectError);
-				else s.emit('connect');
-			});
+			if (!stallConnect) {
+				queueMicrotask(() => {
+					if (connectError) s.emit('error', connectError);
+					else s.emit('connect');
+				});
+			}
 			return s;
 		}
 	}
@@ -45,6 +50,7 @@ const authTarget: NutTarget = { ...target, username: 'admin', password: 'pass' }
 
 beforeEach(() => {
 	connectError = null;
+	stallConnect = false;
 	responder = () => null;
 });
 
@@ -267,5 +273,100 @@ describe('protocol safety and error handling', () => {
 		} finally {
 			vi.useRealTimers();
 		}
+	});
+
+	it('destroys socket and rejects after 5000ms connect timeout', async () => {
+		vi.useFakeTimers();
+		try {
+			stallConnect = true;
+			const p = readVars(target, 'cyberpower');
+			const assertion = expect(p).rejects.toThrow(/connect timeout/i);
+			await vi.advanceTimersByTimeAsync(5000);
+			await assertion;
+			expect(lastSocket?.destroyed).toBe(true);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('rejects when PASSWORD is refused after USERNAME OK', async () => {
+		responder = (line) => {
+			if (line.startsWith('USERNAME')) return 'OK';
+			if (line.startsWith('PASSWORD')) return 'ERR INVALID-PASSWORD';
+			return null;
+		};
+		await expect(runCommand(authTarget, 'cyberpower', 'beeper.mute')).rejects.toThrow(
+			/PASSWORD rejected/
+		);
+	});
+
+	it('escapes quotes and backslashes in setVariable and rejects on ERR', async () => {
+		let setLine = '';
+		responder = (line) => {
+			if (line.startsWith('USERNAME') || line.startsWith('PASSWORD')) return 'OK';
+			if (line.startsWith('SET VAR')) {
+				setLine = line;
+				return 'ERR READONLY';
+			}
+			return null;
+		};
+		await expect(setVariable(authTarget, 'cyberpower', 'ups.desc', 'a"b\\c')).rejects.toThrow(
+			/SET ups\.desc=a"b\\c failed: ERR READONLY/
+		);
+		expect(setLine).toBe('SET VAR cyberpower ups.desc "a\\"b\\\\c"');
+	});
+
+	it('handles chunked TCP frames and CRLF line endings', async () => {
+		responder = (line, sock) => {
+			if (line === 'LIST VAR cyberpower') {
+				sock.emit('data', 'BEGIN LIST VAR cyberpower\r\nVAR cyber');
+				sock.emit('data', 'power battery.charge "99"\r\nEND LIST VAR');
+				sock.emit('data', ' cyberpower\r\n');
+			}
+			return null;
+		};
+		await expect(readVars(target, 'cyberpower')).resolves.toEqual({ 'battery.charge': '99' });
+	});
+
+	it('rejects readLine immediately when socket closed before the read', async () => {
+		responder = (line, sock) => {
+			if (line === 'LIST VAR cyberpower') {
+				sock.emit('data', 'BEGIN LIST VAR cyberpower\n');
+				sock.emit('close');
+			}
+			return null;
+		};
+		await expect(readVars(target, 'cyberpower')).rejects.toThrow(/connection closed/);
+	});
+
+	it('joins multi-token GET TYPE and tolerates enrichment errors in readCapabilities', async () => {
+		responder = (line, sock) => {
+			if (line === 'LIST CMD cyberpower') {
+				return ['BEGIN LIST CMD cyberpower', 'END LIST CMD cyberpower'];
+			}
+			if (line === 'LIST RW cyberpower') {
+				return [
+					'BEGIN LIST RW cyberpower',
+					'RW cyberpower v1 "1"',
+					'RW cyberpower v2 "2"',
+					'END LIST RW cyberpower'
+				];
+			}
+			if (line === 'GET DESC cyberpower v1') return 'DESC cyberpower v1 "First"';
+			if (line === 'GET TYPE cyberpower v1') return 'TYPE cyberpower v1 RW STRING:10';
+			if (line === 'GET DESC cyberpower v2') {
+				sock.emit('close');
+				return null;
+			}
+			return null;
+		};
+		const caps = await readCapabilities(target, 'cyberpower');
+		expect(caps.rw[0]).toEqual({
+			name: 'v1',
+			value: '1',
+			description: 'First',
+			type: 'RW STRING:10'
+		});
+		expect(caps.rw[1]).toEqual({ name: 'v2', value: '2' });
 	});
 });

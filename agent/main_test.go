@@ -1,10 +1,14 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -135,9 +139,10 @@ func TestHandleStatus(t *testing.T) {
 
 func TestHandleShutdown(t *testing.T) {
 	c := &config{
-		token:       "secret",
-		shutdownCmd: "echo bye",
-		dryRun:      true,
+		token:         "secret",
+		shutdownCmd:   "echo bye",
+		dryRun:        true,
+		shutdownDelay: 150 * time.Millisecond,
 	}
 
 	t.Run("GET returns 405", func(t *testing.T) {
@@ -205,6 +210,73 @@ func TestHandleShutdown(t *testing.T) {
 		}
 		if c.shuttingDown.Load() {
 			t.Fatal("expected dry-run shutdown guard to reset")
+		}
+	})
+
+	t.Run("whitespace-only shutdownCmd resets shuttingDown", func(t *testing.T) {
+		cfg := &config{
+			token:         "secret",
+			shutdownCmd:   "   \t  ",
+			dryRun:        false,
+			shutdownDelay: 10 * time.Millisecond,
+		}
+		req := httptest.NewRequest(http.MethodPost, "/shutdown", nil)
+		req.Header.Set("Authorization", "Bearer secret")
+		rec := httptest.NewRecorder()
+		cfg.handleShutdown(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("POST /shutdown = %d, want 200", rec.Code)
+		}
+		deadline := time.Now().Add(2 * time.Second)
+		for cfg.shuttingDown.Load() && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if cfg.shuttingDown.Load() {
+			t.Fatal("expected empty shutdownCmd to reset shuttingDown")
+		}
+	})
+
+	t.Run("non-dry-run success executes command", func(t *testing.T) {
+		cfg := &config{
+			token:         "secret",
+			shutdownCmd:   "true",
+			dryRun:        false,
+			shutdownDelay: 10 * time.Millisecond,
+		}
+		req := httptest.NewRequest(http.MethodPost, "/shutdown", nil)
+		req.Header.Set("Authorization", "Bearer secret")
+		rec := httptest.NewRecorder()
+		cfg.handleShutdown(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("POST /shutdown = %d, want 200", rec.Code)
+		}
+		// Give goroutine time to execute `true`; successful shutdown keeps guard set.
+		time.Sleep(100 * time.Millisecond)
+		if !cfg.shuttingDown.Load() {
+			t.Fatal("expected successful non-dry-run shutdown to keep shuttingDown set")
+		}
+	})
+
+	t.Run("non-dry-run failure resets shuttingDown", func(t *testing.T) {
+		cfg := &config{
+			token:         "secret",
+			shutdownCmd:   "false",
+			dryRun:        false,
+			shutdownDelay: 10 * time.Millisecond,
+		}
+		req := httptest.NewRequest(http.MethodPost, "/shutdown", nil)
+		req.Header.Set("Authorization", "Bearer secret")
+		rec := httptest.NewRecorder()
+		cfg.handleShutdown(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("POST /shutdown = %d, want 200", rec.Code)
+		}
+		deadline := time.Now().Add(2 * time.Second)
+		for cfg.shuttingDown.Load() && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if cfg.shuttingDown.Load() {
+			t.Fatal("expected failed non-dry-run shutdown to reset shuttingDown")
 		}
 	})
 }
@@ -298,6 +370,278 @@ func TestSendHeartbeat(t *testing.T) {
 			cfg.sendHeartbeat(srv.Client())
 			if hits.Load() != 1 {
 				t.Fatalf("expected 1 request, got %d", hits.Load())
+			}
+		})
+	}
+
+	t.Run("transport error and malformed URL do not panic", func(t *testing.T) {
+		client := &http.Client{
+			Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				return nil, errors.New("dial tcp: connection refused")
+			}),
+		}
+		cfg := &config{serverURL: "http://127.0.0.1:9999", clientID: "c1", token: "tok"}
+		cfg.sendHeartbeat(client)
+
+		badURLCfg := &config{serverURL: "http://[::1", clientID: "c1", token: "tok"}
+		badURLCfg.sendHeartbeat(client)
+	})
+}
+
+func TestParseConfig(t *testing.T) {
+	mapEnv := func(m map[string]string) func(string) string {
+		return func(k string) string { return m[k] }
+	}
+
+	t.Run("defaults with token from env", func(t *testing.T) {
+		c, err := parseConfig(nil, mapEnv(map[string]string{"AGENT_TOKEN": "env-tok"}))
+		if err != nil {
+			t.Fatalf("parseConfig() error = %v", err)
+		}
+		if c.listen != ":8765" || c.token != "env-tok" || c.shutdownCmd != "systemctl poweroff" || c.heartbeat != 15*time.Second || c.dryRun {
+			t.Fatalf("unexpected defaults: %+v", c)
+		}
+	})
+
+	t.Run("env fallbacks and dry-run env", func(t *testing.T) {
+		c, err := parseConfig(nil, mapEnv(map[string]string{
+			"AGENT_LISTEN":       "127.0.0.1:9999",
+			"AGENT_TOKEN":        "env-tok",
+			"AGENT_SERVER":       "http://sentinel:3000",
+			"AGENT_ID":           "id-1",
+			"AGENT_SHUTDOWN_CMD": "poweroff",
+			"AGENT_HEARTBEAT":    "5s",
+			"AGENT_DRY_RUN":      "yes",
+		}))
+		if err != nil {
+			t.Fatalf("parseConfig() error = %v", err)
+		}
+		if c.listen != "127.0.0.1:9999" || c.serverURL != "http://sentinel:3000" || c.clientID != "id-1" ||
+			c.shutdownCmd != "poweroff" || c.heartbeat != 5*time.Second || !c.dryRun {
+			t.Fatalf("unexpected env config: %+v", c)
+		}
+	})
+
+	t.Run("CLI flags override env", func(t *testing.T) {
+		c, err := parseConfig(
+			[]string{
+				"--listen", "127.0.0.1:8888",
+				"--token", "cli-tok",
+				"--server", "http://cli:3000",
+				"--id", "cli-id",
+				"--shutdown-cmd", "halt",
+				"--heartbeat", "2s",
+				"--dry-run=true",
+			},
+			mapEnv(map[string]string{
+				"AGENT_LISTEN":       ":8765",
+				"AGENT_TOKEN":        "env-tok",
+				"AGENT_SERVER":       "http://env:3000",
+				"AGENT_ID":           "env-id",
+				"AGENT_SHUTDOWN_CMD": "systemctl poweroff",
+				"AGENT_HEARTBEAT":    "15s",
+				"AGENT_DRY_RUN":      "false",
+			}),
+		)
+		if err != nil {
+			t.Fatalf("parseConfig() error = %v", err)
+		}
+		if c.listen != "127.0.0.1:8888" || c.token != "cli-tok" || c.serverURL != "http://cli:3000" ||
+			c.clientID != "cli-id" || c.shutdownCmd != "halt" || c.heartbeat != 2*time.Second || !c.dryRun {
+			t.Fatalf("unexpected cli override config: %+v", c)
+		}
+	})
+
+	t.Run("invalid flag returns error", func(t *testing.T) {
+		if _, err := parseConfig([]string{"--unknown-flag"}, mapEnv(nil)); err == nil {
+			t.Fatal("expected error for unknown flag")
+		}
+	})
+
+	t.Run("invalid duration returns error", func(t *testing.T) {
+		_, err := parseConfig([]string{"--token", "t", "--heartbeat", "notaduration"}, mapEnv(nil))
+		if err == nil || !strings.Contains(err.Error(), "invalid heartbeat") {
+			t.Fatalf("expected invalid heartbeat error, got %v", err)
+		}
+	})
+
+	t.Run("missing token returns error", func(t *testing.T) {
+		if _, err := parseConfig(nil, mapEnv(nil)); err == nil {
+			t.Fatal("expected error for missing token")
+		}
+	})
+
+	t.Run("non-positive heartbeat returns error", func(t *testing.T) {
+		if _, err := parseConfig([]string{"--token", "t", "--heartbeat", "0s"}, mapEnv(nil)); err == nil {
+			t.Fatal("expected error for zero heartbeat")
+		}
+		if _, err := parseConfig([]string{"--token", "t", "--heartbeat", "-5s"}, mapEnv(nil)); err == nil {
+			t.Fatal("expected error for negative heartbeat")
+		}
+	})
+}
+
+func TestHeartbeatLoop(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	cfg := &config{
+		serverURL: srv.URL,
+		clientID:  "loop-client",
+		token:     "tok",
+		heartbeat: 20 * time.Millisecond,
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		cfg.heartbeatLoop(ctx)
+		close(done)
+	}()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for hits.Load() < 3 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if hits.Load() < 3 {
+		cancel()
+		t.Fatalf("expected at least 3 heartbeats (immediate + periodic), got %d", hits.Load())
+	}
+
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("heartbeatLoop did not exit after context cancellation")
+	}
+}
+
+func TestRunAndHandler(t *testing.T) {
+	var beats atomic.Int32
+	hbSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		beats.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer hbSrv.Close()
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("net.Listen: %v", err)
+	}
+
+	cfg := &config{
+		listen:        ln.Addr().String(),
+		token:         "run-secret",
+		serverURL:     hbSrv.URL,
+		clientID:      "run-id",
+		shutdownCmd:   "echo shutdown",
+		heartbeat:     25 * time.Millisecond,
+		dryRun:        true,
+		shutdownDelay: 10 * time.Millisecond,
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- cfg.run(ctx, ln)
+	}()
+
+	baseURL := "http://" + ln.Addr().String()
+	client := &http.Client{Timeout: 2 * time.Second}
+
+	// GET /status
+	resp, err := client.Get(baseURL + "/status")
+	if err != nil {
+		cancel()
+		t.Fatalf("GET /status: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		cancel()
+		t.Fatalf("GET /status = %d, want 200", resp.StatusCode)
+	}
+
+	// GET unknown path -> 404
+	resp404, err := client.Get(baseURL + "/nope")
+	if err != nil {
+		cancel()
+		t.Fatalf("GET /nope: %v", err)
+	}
+	resp404.Body.Close()
+	if resp404.StatusCode != http.StatusNotFound {
+		cancel()
+		t.Fatalf("GET /nope = %d, want 404", resp404.StatusCode)
+	}
+
+	// POST /shutdown authorized
+	req, _ := http.NewRequest(http.MethodPost, baseURL+"/shutdown", nil)
+	req.Header.Set("Authorization", "Bearer run-secret")
+	respShut, err := client.Do(req)
+	if err != nil {
+		cancel()
+		t.Fatalf("POST /shutdown: %v", err)
+	}
+	respShut.Body.Close()
+	if respShut.StatusCode != http.StatusOK {
+		cancel()
+		t.Fatalf("POST /shutdown = %d, want 200", respShut.StatusCode)
+	}
+	// Wait for the dry-run shutdown goroutine to finish before ending the test.
+	shutDeadline := time.Now().Add(2 * time.Second)
+	for cfg.shuttingDown.Load() && time.Now().Before(shutDeadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// Heartbeat integration fired
+	deadline := time.Now().Add(2 * time.Second)
+	for beats.Load() < 1 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if beats.Load() < 1 {
+		cancel()
+		t.Fatal("expected at least 1 heartbeat during run()")
+	}
+
+	// Graceful shutdown on context cancel
+	cancel()
+	select {
+	case runErr := <-errCh:
+		if runErr != nil {
+			t.Fatalf("run() returned error: %v", runErr)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("run() did not exit after context cancellation")
+	}
+
+	// Partial heartbeat config warning branch and disabled heartbeat branch
+	for _, tc := range []struct {
+		name      string
+		serverURL string
+		clientID  string
+	}{
+		{"only serverURL", hbSrv.URL, ""},
+		{"neither set", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ln2, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatalf("net.Listen: %v", err)
+			}
+			c2 := &config{
+				listen:    ln2.Addr().String(),
+				token:     "tok",
+				serverURL: tc.serverURL,
+				clientID:  tc.clientID,
+				heartbeat: time.Second,
+			}
+			ctx2, cancel2 := context.WithCancel(context.Background())
+			cancel2()
+			if err := c2.run(ctx2, ln2); err != nil {
+				t.Fatalf("run() error = %v", err)
 			}
 		})
 	}

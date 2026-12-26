@@ -1,8 +1,17 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import type { SentinelState, PublicClient } from '$lib/types';
-
-	type ClientForm = Partial<PublicClient> & { agentToken?: string };
+	import {
+		type ClientForm,
+		buildClientPayload,
+		clientBadge,
+		copyToClipboard,
+		deriveUpsBadge,
+		fmtRuntime,
+		fmtTime,
+		formatEstimatedWatts,
+		formatPingMessage
+	} from '$lib/ui';
 
 	let { data }: { data: { authEnabled: boolean; authed: boolean } } = $props();
 
@@ -121,36 +130,6 @@
 		dialog?.showModal();
 	}
 
-	/**
-	 * Copy text to the clipboard. navigator.clipboard is undefined in a
-	 * non-secure context — i.e. the default plain-HTTP LAN deployment — so fall
-	 * back to a hidden <textarea> + execCommand, which works over HTTP.
-	 */
-	async function copyToClipboard(text: string): Promise<boolean> {
-		try {
-			if (window.isSecureContext && navigator.clipboard?.writeText) {
-				await navigator.clipboard.writeText(text);
-				return true;
-			}
-		} catch {
-			// fall through to the legacy path
-		}
-		try {
-			const ta = document.createElement('textarea');
-			ta.value = text;
-			ta.style.position = 'fixed';
-			ta.style.opacity = '0';
-			document.body.appendChild(ta);
-			ta.focus();
-			ta.select();
-			const ok = document.execCommand('copy');
-			document.body.removeChild(ta);
-			return ok;
-		} catch {
-			return false;
-		}
-	}
-
 	async function copyAgentId() {
 		if (!editing?.id) return;
 		if (await copyToClipboard(editing.id)) {
@@ -162,22 +141,7 @@
 	async function saveClient() {
 		if (!editing) return;
 		const id = editing.id;
-		const payload: Record<string, unknown> = {
-			name: editing.name,
-			mac: editing.mac,
-			ip: editing.ip,
-			agentPort: editing.agentPort,
-			broadcastAddr: editing.broadcastAddr,
-			wolPort: editing.wolPort,
-			shutdownOrder: editing.shutdownOrder,
-			shutdownDelaySec: editing.shutdownDelaySec,
-			enabled: editing.enabled,
-			os: editing.os,
-			notes: editing.notes
-		};
-		if (!id || (editing.agentToken && editing.agentToken.length > 0)) {
-			payload.agentToken = editing.agentToken ?? '';
-		}
+		const payload = buildClientPayload(editing);
 		await withBusy('saveClient', async () => {
 			if (id) await api(`/api/clients/${id}`, 'PATCH', payload);
 			else await api('/api/clients', 'POST', payload);
@@ -207,12 +171,7 @@
 			const r = await api(`/api/clients/${c.id}/ping`, 'POST');
 			pingMsg = {
 				...pingMsg,
-				[c.id]: r.ok
-					? {
-							ok: true,
-							text: `reachable · ${r.latencyMs}ms${r.version ? ` · agent ${r.version}` : ''}`
-						}
-					: { ok: false, text: `unreachable · ${r.error ?? 'no response'}` }
+				[c.id]: formatPingMessage(r)
 			};
 			// Pull fresh state so the health badge reflects the new reachability.
 			await refresh();
@@ -240,31 +199,10 @@
 	}
 
 	// ---------- formatting ----------
-	function fmtRuntime(sec: number | null): string {
-		if (sec === null) return '—';
-		const m = Math.floor(sec / 60);
-		const s = Math.floor(sec % 60);
-		if (m >= 60) return `${Math.floor(m / 60)}h ${m % 60}m`;
-		return `${m}m ${s}s`;
-	}
-	function fmtTime(ts: number | null): string {
-		if (!ts) return '—';
-		return new Date(ts).toLocaleTimeString();
-	}
-
-	const upsBadge = $derived.by(() => {
-		if (!ups || !ups.reachable) return { cls: 'danger', text: 'NUT UNREACHABLE' };
-		if (ups.lowBattery) return { cls: 'danger', text: 'LOW BATTERY' };
-		if (ups.onBattery) return { cls: 'warn', text: 'ON BATTERY' };
-		if (ups.online) return { cls: 'ok', text: 'ON LINE' };
-		return { cls: 'muted', text: 'UNKNOWN' };
-	});
-
-	function clientBadge(h: string) {
-		if (h === 'online') return 'ok';
-		if (h === 'offline') return 'danger';
-		return 'muted';
-	}
+	const upsBadge = $derived(deriveUpsBadge(ups));
+	const estimatedWatts = $derived(
+		formatEstimatedWatts(ups?.load ?? null, ups?.realpowerNominal ?? null)
+	);
 </script>
 
 <div class="wrap">
@@ -295,8 +233,10 @@
 			</div>
 			<div class="metric-row">
 				<span class="label">Load</span><span>
-					{ups?.load ?? '—'}% {#if ups?.load != null && ups?.realpowerNominal}<span class="muted">
-							(~{Math.round((ups.load / 100) * ups.realpowerNominal)}W of {ups.realpowerNominal}W)
+					{ups?.load ?? '—'}% {#if estimatedWatts !== null && ups?.realpowerNominal}<span
+							class="muted"
+						>
+							(~{estimatedWatts}W of {ups.realpowerNominal}W)
 						</span>{/if}
 				</span>
 			</div>

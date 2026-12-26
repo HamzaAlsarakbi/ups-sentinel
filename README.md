@@ -4,6 +4,19 @@ Self-hosted UPS monitoring and client power orchestration. Sentinel watches a US
 
 > Built for a CyberPower **CP1500PFCLCDa** (USB `0764:0601`) on a Linux host, and compatible with any [NUT-supported UPS](https://networkupstools.org/stable-hcl.html).
 
+## Live interactive demo
+
+Try the dashboard in your browser at [ups-sentinel-demo.hamzaalsarakbi.com](https://ups-sentinel-demo.hamzaalsarakbi.com). It runs the real SvelteKit UI against an in-browser simulation of a CyberPower `CP1500PFCLCDa` and four homelab clients (all changes stay local to your browser tab).
+
+To run or build the demo locally from `server/`:
+
+```bash
+pnpm dev:demo     # live dev server with the simulated UPS and fleet
+pnpm build:demo   # static build into server/build-demo/ for Cloudflare Workers
+```
+
+GitHub Actions automatically deploys pushes on `main` to Cloudflare Workers using `deploy/cloudflare/wrangler.jsonc` and the repository secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`.
+
 ## Status and notes
 
 - **Hardware.** The unit tested during development reports itself as `CP1500PFCLCDa` (`0764:0601`), labeled "PR1500LCDRT2U" in `usb.ids`. Its capabilities were probed live; see [`docs/HARDWARE.md`](docs/HARDWARE.md). For other models, the dashboard adapts to what `upscmd -l` and `upsrw -l` report.

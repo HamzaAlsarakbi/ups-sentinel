@@ -9,6 +9,7 @@
 		type AppLogoConcept,
 		type UiIconDef
 	} from '$lib/ui/icons';
+	import { isDemoMode } from '$lib/demo/flag';
 	import AppLogo from '$lib/components/AppLogo.svelte';
 	import Icon from '$lib/components/Icon.svelte';
 
@@ -51,7 +52,9 @@
 		<nav class="nav-pills" aria-label="Primary pages">
 			<a class="nav-pill" href={resolve('/')}>Console</a>
 			<a class="nav-pill active" href={resolve('/icons')}>Icons gallery</a>
-			<a class="nav-pill" href={resolve('/login')}>Passkey</a>
+			{#if !isDemoMode()}
+				<a class="nav-pill" href={resolve('/login')}>Passkey</a>
+			{/if}
 		</nav>
 
 		<div class="topbar-right">

@@ -2,8 +2,11 @@
 node_modules/
 # build output
 server/build/
+server/build-demo/
 server/.svelte-kit/
 server/vite.config.ts.timestamp-*
+.wrangler/
+deploy/cloudflare/.wrangler/
 # runtime data (registered clients, settings)
 data/
 deploy/data/

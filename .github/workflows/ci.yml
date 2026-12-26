@@ -56,6 +56,13 @@ jobs:
 
       - run: pnpm build
 
+      - name: Build and verify static demo bundle
+        run: |
+          pnpm build:demo
+          test -f build-demo/index.html
+          test -f build-demo/404.html
+          test -f build-demo/_headers
+
       - name: Smoke test production server
         run: |
           set -euo pipefail
@@ -263,3 +270,37 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  deploy-demo:
+    name: Deploy interactive demo to Cloudflare Workers
+    needs: [test-server, test-agent, lint-scripts]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.26.1
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: server/pnpm-lock.yaml
+
+      - name: Install dependencies and build demo
+        working-directory: server
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build:demo
+
+      - name: Publish demo to Cloudflare Workers
+        uses: cloudflare/wrangler-action@v4
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: deploy/cloudflare
+          wranglerVersion: "4"

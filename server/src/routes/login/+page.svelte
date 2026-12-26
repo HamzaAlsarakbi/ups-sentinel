@@ -2,6 +2,7 @@
 	import { onMount } from 'svelte';
 	import { resolve } from '$app/paths';
 	import { startAuthentication, startRegistration } from '@simplewebauthn/browser';
+	import { isDemoMode } from '$lib/demo/flag';
 	import { APP_LOGOS, getStoredLogo, type AppLogoConcept } from '$lib/ui/icons';
 	import AppLogo from '$lib/components/AppLogo.svelte';
 	import Icon from '$lib/components/Icon.svelte';
@@ -27,6 +28,10 @@
 
 	onMount(() => {
 		activeLogo = getStoredLogo();
+		if (isDemoMode()) {
+			location.replace('/');
+			return;
+		}
 		hostLabel = location.hostname || 'local console';
 
 		const p = new URLSearchParams(location.search).get('redirect');
@@ -167,60 +172,79 @@
 			</div>
 		</div>
 
-		<div class="vault-heading vault-stagger-2">
-			<h1 id="login-heading">UPS Sentinel</h1>
-			<span class="vault-host-pill">
-				<span class="beacon" style="color: var(--sig-mains)"></span>
-				<bdi>{hostLabel}</bdi>
-			</span>
-		</div>
-
-		{#if err}
-			<div class="login-error" role="alert">
-				<Icon name="warning-fault" />
-				<span>{err}</span>
+		{#if isDemoMode()}
+			<div class="vault-heading vault-stagger-2">
+				<span class="badge cyan">Interactive demo</span>
+				<h1 id="login-heading">Sign-in disabled in demo</h1>
+				<p class="vault-footnote">
+					This public demo runs locally in your browser with no passkey required. Redirecting to the
+					live console…
+				</p>
 			</div>
-		{/if}
 
-		{#if isLoginMode}
-			<button
-				type="button"
+			<a
+				href={resolve('/')}
 				class="passkey-btn vault-stagger-3"
-				disabled={busy}
-				onclick={() => handlePasskey('login')}
+				style="text-decoration: none; display: inline-flex; align-items: center; justify-content: center"
 			>
-				<Icon name="passkey" />
-				<span>
-					{verified
-						? 'Verified — opening console…'
-						: busy
-							? 'Touch your authenticator…'
-							: 'Sign in with passkey'}
-				</span>
-			</button>
+				Open demo console
+			</a>
 		{:else}
-			<button
-				type="button"
-				class="passkey-btn vault-stagger-3"
-				disabled={busy || passkeyCount === null}
-				onclick={() => handlePasskey('register')}
-			>
-				<Icon name="passkey" />
-				<span>
-					{verified
-						? 'Passkey enrolled — opening console…'
-						: busy
-							? 'Touch your authenticator…'
-							: passkeyCount && passkeyCount > 0
-								? 'Add another passkey'
-								: 'Register passkey'}
+			<div class="vault-heading vault-stagger-2">
+				<h1 id="login-heading">UPS Sentinel</h1>
+				<span class="vault-host-pill">
+					<span class="beacon" style="color: var(--sig-mains)"></span>
+					<bdi>{hostLabel}</bdi>
 				</span>
-			</button>
+			</div>
 
-			{#if passkeyCount === 0 || authed}
-				<a href={resolve('/')} class="nav-pill" style="font-size: var(--text-label)">
-					Back to console
-				</a>
+			{#if err}
+				<div class="login-error" role="alert">
+					<Icon name="warning-fault" />
+					<span>{err}</span>
+				</div>
+			{/if}
+
+			{#if isLoginMode}
+				<button
+					type="button"
+					class="passkey-btn vault-stagger-3"
+					disabled={busy}
+					onclick={() => handlePasskey('login')}
+				>
+					<Icon name="passkey" />
+					<span>
+						{verified
+							? 'Verified — opening console…'
+							: busy
+								? 'Touch your authenticator…'
+								: 'Sign in with passkey'}
+					</span>
+				</button>
+			{:else}
+				<button
+					type="button"
+					class="passkey-btn vault-stagger-3"
+					disabled={busy || passkeyCount === null}
+					onclick={() => handlePasskey('register')}
+				>
+					<Icon name="passkey" />
+					<span>
+						{verified
+							? 'Passkey enrolled — opening console…'
+							: busy
+								? 'Touch your authenticator…'
+								: passkeyCount && passkeyCount > 0
+									? 'Add another passkey'
+									: 'Register passkey'}
+					</span>
+				</button>
+
+				{#if passkeyCount === 0 || authed}
+					<a href={resolve('/')} class="nav-pill" style="font-size: var(--text-label)">
+						Back to console
+					</a>
+				{/if}
 			{/if}
 		{/if}
 	</section>

@@ -1,10 +1,13 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
-// bootstrap() runs at module-import time and starts the UPS poll loop — stub it
-// out so importing the hook has no side effects.
-vi.mock('$lib/server/bootstrap', () => ({ bootstrap: vi.fn() }));
-
-const h = vi.hoisted(() => ({ authEnabled: vi.fn(), isValidSession: vi.fn() }));
+const h = vi.hoisted(() => ({
+	authEnabled: vi.fn(),
+	isValidSession: vi.fn(),
+	demoMode: false,
+	bootstrap: vi.fn()
+}));
+vi.mock('$lib/server/bootstrap', () => ({ bootstrap: h.bootstrap }));
+vi.mock('$lib/demo/flag', () => ({ isDemoMode: () => h.demoMode }));
 vi.mock('$lib/server/auth', () => ({
 	SESSION_COOKIE: 'sentinel_session',
 	authEnabled: h.authEnabled,
@@ -45,6 +48,7 @@ async function run(pathname: string, sessionCookie?: string) {
 
 beforeEach(() => {
 	vi.clearAllMocks();
+	h.demoMode = false;
 });
 
 describe('handle — auth disabled', () => {
@@ -157,5 +161,34 @@ describe('handle — security headers', () => {
 		expect((res as Response).headers.get('x-content-type-options')).toBe('nosniff');
 		expect((res as Response).headers.get('x-frame-options')).toBe('DENY');
 		expect((res as Response).headers.get('referrer-policy')).toBe('same-origin');
+	});
+});
+
+describe('handle — demo mode', () => {
+	it('bypasses auth checks, sets locals.authed=true, and preserves security headers', async () => {
+		h.demoMode = true;
+		h.authEnabled.mockReturnValue(true);
+		h.isValidSession.mockReturnValue(false);
+
+		const event = mkEvent('/');
+		const res = await handle({
+			event,
+			resolve: async () => new Response('demo-ok')
+		});
+
+		expect(event.locals.authed).toBe(true);
+		expect(h.authEnabled).not.toHaveBeenCalled();
+		expect(h.isValidSession).not.toHaveBeenCalled();
+		expect(res.headers.get('x-content-type-options')).toBe('nosniff');
+		expect(res.headers.get('x-frame-options')).toBe('DENY');
+		expect(res.headers.get('referrer-policy')).toBe('same-origin');
+	});
+
+	it('skips bootstrap() on module import when isDemoMode() is true', async () => {
+		vi.resetModules();
+		h.bootstrap.mockClear();
+		h.demoMode = true;
+		await import('./hooks.server');
+		expect(h.bootstrap).not.toHaveBeenCalled();
 	});
 });

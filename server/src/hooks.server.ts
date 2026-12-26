@@ -1,8 +1,9 @@
 import { redirect, type Handle } from '@sveltejs/kit';
+import { isDemoMode } from '$lib/demo/flag';
 import { bootstrap } from '$lib/server/bootstrap';
 import { SESSION_COOKIE, authEnabled, isValidSession } from '$lib/server/auth';
 
-bootstrap();
+if (!isDemoMode()) bootstrap();
 
 // Paths reachable without a dashboard session. Passkey endpoints self-enforce
 // registration guards; machine-to-machine endpoints self-enforce auth.
@@ -29,6 +30,11 @@ function setSecurityHeaders(res: Response): Response {
 }
 
 export const handle: Handle = async ({ event, resolve }) => {
+	if (isDemoMode()) {
+		event.locals.authed = true;
+		return setSecurityHeaders(await resolve(event));
+	}
+
 	const { pathname } = event.url;
 	const session = event.cookies.get(SESSION_COOKIE);
 	event.locals.authed = isValidSession(session);

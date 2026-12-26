@@ -1,5 +1,7 @@
 .svelte-kit
 build
+build-demo
+.wrangler
 coverage
 node_modules
 pnpm-lock.yaml

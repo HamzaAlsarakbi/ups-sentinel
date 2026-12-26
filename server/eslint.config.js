@@ -7,7 +7,7 @@ import svelteConfig from './svelte.config.js';
 
 export default ts.config(
 	{
-		ignores: ['.svelte-kit/', 'build/', 'coverage/', 'node_modules/']
+		ignores: ['.svelte-kit/', 'build/', 'build-demo/', '.wrangler/', 'coverage/', 'node_modules/']
 	},
 	js.configs.recommended,
 	...ts.configs.recommended,

@@ -3,11 +3,24 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { config } from './config';
-import type { Client, Settings } from '$lib/types';
+import { isValidMac } from './wol';
+import type { Client, PublicClient, Settings } from '$lib/types';
 
 interface StoreData {
 	clients: Client[];
 	settings: Settings;
+}
+
+export class ValidationError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = 'ValidationError';
+	}
+}
+
+export function sanitizeClient(c: Client): PublicClient {
+	const { agentToken, ...rest } = c;
+	return { ...rest, hasAgentToken: agentToken.length > 0 };
 }
 
 const DEFAULT_SETTINGS: Settings = {
@@ -19,33 +32,134 @@ const DEFAULT_SETTINGS: Settings = {
 	shutdownSelf: false
 };
 
+const HOSTNAME_RE =
+	/^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$/;
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+	return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+function isValidHost(host: string): boolean {
+	if (!host || host.length > 253 || /[\s/@?#\\[\]\x00-\x1f\x7f]/.test(host)) return false;
+	if (host.includes(':')) {
+		try {
+			const u = new URL(`http://[${host}]:80/`);
+			return u.hostname.startsWith('[') && u.hostname.endsWith(']');
+		} catch {
+			return false;
+		}
+	}
+	return HOSTNAME_RE.test(host);
+}
+
+function assertBoolean(v: unknown, field: string): boolean {
+	if (typeof v !== 'boolean') throw new ValidationError(`${field} must be a boolean`);
+	return v;
+}
+
+function assertNumberRange(v: unknown, field: string, min: number, max: number): number {
+	if (typeof v !== 'number' || !Number.isFinite(v) || v < min || v > max) {
+		throw new ValidationError(`${field} must be a number between ${min} and ${max}`);
+	}
+	return v;
+}
+
+function assertIntRange(v: unknown, field: string, min: number, max: number): number {
+	if (typeof v !== 'number' || !Number.isInteger(v) || v < min || v > max) {
+		throw new ValidationError(`${field} must be an integer between ${min} and ${max}`);
+	}
+	return v;
+}
+
+function assertString(v: unknown, field: string): string {
+	if (typeof v !== 'string') throw new ValidationError(`${field} must be a string`);
+	return v;
+}
+
+function validateSettingsPatch(patch: unknown, current: Settings): Settings {
+	if (!isPlainObject(patch)) throw new ValidationError('settings patch must be an object');
+	const next: Settings = { ...current };
+	if (patch.autoShutdownEnabled !== undefined) {
+		next.autoShutdownEnabled = assertBoolean(patch.autoShutdownEnabled, 'autoShutdownEnabled');
+	}
+	if (patch.onBatteryGraceSec !== undefined) {
+		next.onBatteryGraceSec = assertNumberRange(patch.onBatteryGraceSec, 'onBatteryGraceSec', 0, 86400);
+	}
+	if (patch.triggerOnLowBattery !== undefined) {
+		next.triggerOnLowBattery = assertBoolean(patch.triggerOnLowBattery, 'triggerOnLowBattery');
+	}
+	if (patch.chargeThresholdPct !== undefined) {
+		next.chargeThresholdPct = assertNumberRange(patch.chargeThresholdPct, 'chargeThresholdPct', 0, 100);
+	}
+	if (patch.runtimeThresholdSec !== undefined) {
+		next.runtimeThresholdSec = assertNumberRange(
+			patch.runtimeThresholdSec,
+			'runtimeThresholdSec',
+			0,
+			86400
+		);
+	}
+	if (patch.shutdownSelf !== undefined) {
+		next.shutdownSelf = assertBoolean(patch.shutdownSelf, 'shutdownSelf');
+	}
+	return next;
+}
+
 function dataFile(): string {
 	return path.join(config.dataDir, 'sentinel.json');
 }
 
 let cache: StoreData | null = null;
+let persistQueue: Promise<void> = Promise.resolve();
 
 function load(): StoreData {
 	if (cache) return cache;
+	const file = dataFile();
 	try {
-		const raw = fs.readFileSync(dataFile(), 'utf8');
+		const raw = fs.readFileSync(file, 'utf8');
 		const parsed = JSON.parse(raw) as Partial<StoreData>;
 		cache = {
-			clients: parsed.clients ?? [],
-			settings: { ...DEFAULT_SETTINGS, ...(parsed.settings ?? {}) }
+			clients: Array.isArray(parsed.clients) ? parsed.clients : [],
+			settings: { ...DEFAULT_SETTINGS, ...(isPlainObject(parsed.settings) ? parsed.settings : {}) }
 		};
-	} catch {
+	} catch (err) {
+		if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+			// eslint-disable-next-line no-console
+			console.error(`[sentinel] Failed to load ${file}: ${(err as Error).message}`);
+			try {
+				fs.renameSync(file, `${file}.corrupt.${Date.now()}`);
+			} catch {
+				/* best-effort backup */
+			}
+		}
 		cache = { clients: [], settings: { ...DEFAULT_SETTINGS } };
 	}
 	return cache;
 }
 
-async function persist(): Promise<void> {
+async function writeAtomic(): Promise<void> {
 	const data = load();
 	await fsp.mkdir(config.dataDir, { recursive: true });
-	const tmp = dataFile() + '.tmp';
-	await fsp.writeFile(tmp, JSON.stringify(data, null, 2), 'utf8');
-	await fsp.rename(tmp, dataFile());
+	const tmp = `${dataFile()}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+	let fh: fsp.FileHandle | null = null;
+	try {
+		fh = await fsp.open(tmp, 'w', 0o600);
+		await fh.writeFile(JSON.stringify(data, null, 2), 'utf8');
+		await fh.sync();
+		await fh.close();
+		fh = null;
+		await fsp.rename(tmp, dataFile());
+	} catch (err) {
+		if (fh) await fh.close().catch(() => {});
+		await fsp.unlink(tmp).catch(() => {});
+		throw err;
+	}
+}
+
+function persist(): Promise<void> {
+	const next = persistQueue.then(writeAtomic, writeAtomic);
+	persistQueue = next.catch(() => {});
+	return next;
 }
 
 export function getSettings(): Settings {
@@ -54,7 +168,7 @@ export function getSettings(): Settings {
 
 export async function updateSettings(patch: Partial<Settings>): Promise<Settings> {
 	const data = load();
-	data.settings = { ...data.settings, ...patch };
+	data.settings = validateSettingsPatch(patch, data.settings);
 	await persist();
 	return { ...data.settings };
 }
@@ -68,39 +182,89 @@ export function getClient(id: string): Client | undefined {
 	return c ? { ...c } : undefined;
 }
 
-type ClientInput = Partial<Omit<Client, 'id'>> & { name: string; mac: string };
+export type ClientInput = Partial<Omit<Client, 'id'>> & { name: string };
 
-function normalize(input: Partial<Client>): Omit<Client, 'id'> {
+function normalizeAndValidate(input: Record<string, unknown>): Omit<Client, 'id'> {
+	const name = assertString(input.name ?? '', 'name').trim();
+	if (!name) throw new ValidationError('name is required');
+
+	const mac = assertString(input.mac ?? '', 'mac').trim();
+	const ip = assertString(input.ip ?? '', 'ip').trim();
+	if (!mac && !ip) throw new ValidationError('at least one of mac or ip is required');
+	if (mac && !isValidMac(mac)) throw new ValidationError(`invalid MAC address: ${mac}`);
+	if (ip && !isValidHost(ip)) throw new ValidationError(`invalid IP or hostname: ${ip}`);
+
+	const agentPort = assertIntRange(input.agentPort ?? 8765, 'agentPort', 1, 65535);
+	const agentToken = assertString(input.agentToken ?? '', 'agentToken');
+	const broadcastAddr = assertString(input.broadcastAddr ?? '255.255.255.255', 'broadcastAddr').trim();
+	if (!isValidHost(broadcastAddr)) {
+		throw new ValidationError(`invalid broadcast address: ${broadcastAddr}`);
+	}
+	const wolPort = assertIntRange(input.wolPort ?? 9, 'wolPort', 1, 65535);
+	const shutdownOrder =
+		input.shutdownOrder === undefined
+			? 100
+			: assertIntRange(input.shutdownOrder, 'shutdownOrder', -1_000_000, 1_000_000);
+	const shutdownDelaySec = assertNumberRange(
+		input.shutdownDelaySec ?? 5,
+		'shutdownDelaySec',
+		0,
+		3600
+	);
+	const enabled = assertBoolean(input.enabled ?? true, 'enabled');
+	const os = assertString(input.os ?? 'linux', 'os').trim();
+	const notes = assertString(input.notes ?? '', 'notes').trim();
+
 	return {
-		name: (input.name ?? '').trim(),
-		mac: (input.mac ?? '').trim(),
-		ip: (input.ip ?? '').trim(),
-		agentPort: input.agentPort ?? 8765,
-		agentToken: input.agentToken ?? '',
-		broadcastAddr: (input.broadcastAddr ?? '255.255.255.255').trim(),
-		wolPort: input.wolPort ?? 9,
-		shutdownOrder: input.shutdownOrder ?? 100,
-		shutdownDelaySec: input.shutdownDelaySec ?? 5,
-		enabled: input.enabled ?? true,
-		os: (input.os ?? 'linux').trim(),
-		notes: (input.notes ?? '').trim()
+		name,
+		mac,
+		ip,
+		agentPort,
+		agentToken,
+		broadcastAddr,
+		wolPort,
+		shutdownOrder,
+		shutdownDelaySec,
+		enabled,
+		os,
+		notes
 	};
 }
 
+const CLIENT_KEYS: Array<keyof Omit<Client, 'id'>> = [
+	'name',
+	'mac',
+	'ip',
+	'agentPort',
+	'agentToken',
+	'broadcastAddr',
+	'wolPort',
+	'shutdownOrder',
+	'shutdownDelaySec',
+	'enabled',
+	'os',
+	'notes'
+];
+
 export async function addClient(input: ClientInput): Promise<Client> {
+	if (!isPlainObject(input)) throw new ValidationError('client must be an object');
 	const data = load();
-	const client: Client = { id: crypto.randomUUID(), ...normalize(input) };
+	const client: Client = { id: crypto.randomUUID(), ...normalizeAndValidate(input) };
 	data.clients.push(client);
 	await persist();
 	return { ...client };
 }
 
 export async function updateClient(id: string, patch: Partial<Client>): Promise<Client | undefined> {
+	if (!isPlainObject(patch)) throw new ValidationError('client patch must be an object');
 	const data = load();
 	const idx = data.clients.findIndex((c) => c.id === id);
 	if (idx === -1) return undefined;
-	const merged = { ...data.clients[idx], ...patch, id };
-	data.clients[idx] = { id, ...normalize(merged) };
+	const merged: Record<string, unknown> = { ...data.clients[idx] };
+	for (const key of CLIENT_KEYS) {
+		if (patch[key] !== undefined) merged[key] = patch[key];
+	}
+	data.clients[idx] = { id, ...normalizeAndValidate(merged) };
 	await persist();
 	return { ...data.clients[idx] };
 }

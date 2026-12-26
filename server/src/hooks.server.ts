@@ -5,8 +5,17 @@ import { SESSION_COOKIE, authEnabled, isValidSession } from '$lib/server/auth';
 bootstrap();
 
 // Paths reachable without a dashboard session. The machine-to-machine API
-// endpoints enforce their own bearer-token auth inside the handler.
+// endpoints enforce their own auth inside the handler.
 const PUBLIC_PREFIXES = ['/login', '/api/auth/login', '/api/ups/event', '/api/clients/heartbeat'];
+
+function setSecurityHeaders(res: Response): Response {
+	if (res && typeof res === 'object' && 'headers' in res && typeof res.headers?.set === 'function') {
+		res.headers.set('X-Content-Type-Options', 'nosniff');
+		res.headers.set('X-Frame-Options', 'DENY');
+		res.headers.set('Referrer-Policy', 'same-origin');
+	}
+	return res;
+}
 
 export const handle: Handle = async ({ event, resolve }) => {
 	const { pathname } = event.url;
@@ -17,14 +26,17 @@ export const handle: Handle = async ({ event, resolve }) => {
 		const isPublic = PUBLIC_PREFIXES.some((p) => pathname === p || pathname.startsWith(p + '/'));
 		if (!isPublic) {
 			if (pathname.startsWith('/api/')) {
-				return new Response(JSON.stringify({ error: 'unauthorized' }), {
-					status: 401,
-					headers: { 'content-type': 'application/json' }
-				});
+				return setSecurityHeaders(
+					new Response(JSON.stringify({ error: 'unauthorized' }), {
+						status: 401,
+						headers: { 'content-type': 'application/json' }
+					})
+				);
 			}
 			throw redirect(303, `/login?redirect=${encodeURIComponent(pathname)}`);
 		}
 	}
 
-	return resolve(event);
+	const res = await resolve(event);
+	return setSecurityHeaders(res);
 };

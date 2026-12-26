@@ -15,9 +15,24 @@ vi.mock('./nut', () => ({
 	runCommand: h.runCommand,
 	setVariable: h.setVariable
 }));
+const busMock = vi.hoisted(() => ({
+	log: vi.fn(),
+	publishState: vi.fn(),
+	recentLog: () => [],
+	on: vi.fn(),
+	off: vi.fn()
+}));
+
 vi.mock('./store', () => ({
-	getClients: () => [{ id: 'c1', name: 'box', shutdownOrder: 1 }],
-	getSettings: () => ({ autoShutdownEnabled: true })
+	getClients: () => [
+		{ id: 'c1', name: 'box', shutdownOrder: 1, agentToken: 'super-secret' },
+		{ id: 'c2', name: 'pi', shutdownOrder: 2, agentToken: '' }
+	],
+	getSettings: () => ({ autoShutdownEnabled: true }),
+	sanitizeClient: (c: { agentToken?: string; [k: string]: unknown }) => {
+		const { agentToken, ...rest } = c;
+		return { ...rest, hasAgentToken: Boolean(agentToken) };
+	}
 }));
 vi.mock('./clients', () => ({
 	refreshReachability: h.refreshReachability,
@@ -28,12 +43,14 @@ vi.mock('./policy', () => ({
 	getPolicyState: () => ({ onBatterySince: null, triggered: false, nextActionAt: null, message: 'ok' })
 }));
 vi.mock('./events', () => ({
-	bus: { log: vi.fn(), publishState: vi.fn(), recentLog: () => [] }
+	bus: busMock
 }));
 vi.mock('./config', () => ({
 	config: {
 		nut: { host: '127.0.0.1', port: 3493, ups: 'cyberpower', username: '', password: '' },
-		pollIntervalMs: 3000
+		pollIntervalMs: 3000,
+		uiPassword: '',
+		apiToken: ''
 	}
 }));
 
@@ -48,11 +65,14 @@ beforeEach(() => {
 });
 
 describe('buildState', () => {
-	it('returns a null UPS snapshot before the first poll', async () => {
+	it('returns a null UPS snapshot before the first poll and redacts agentToken', async () => {
 		const ups = await freshUps();
 		const state = ups.buildState();
 		expect(state.ups).toBeNull();
-		expect(state.clients).toHaveLength(1);
+		expect(state.clients).toHaveLength(2);
+		expect('agentToken' in state.clients[0]).toBe(false);
+		expect(state.clients[0].hasAgentToken).toBe(true);
+		expect(state.clients[1].hasAgentToken).toBe(false);
 		expect(state.settings.autoShutdownEnabled).toBe(true);
 		expect(state.policy.message).toBe('ok');
 	});
@@ -140,5 +160,63 @@ describe('control operations', () => {
 		await ups.pollNow();
 		await ups.setControlVariable('battery.charge.low', '15');
 		expect(h.setVariable).toHaveBeenCalledWith(expect.anything(), 'cyberpower', 'battery.charge.low', '15');
+	});
+
+	it('fails control operations when capabilities cannot be loaded', async () => {
+		h.readCapabilities.mockRejectedValue(new Error('upsd down'));
+		const ups = await freshUps();
+		await expect(ups.runControlCommand('beeper.mute')).rejects.toThrow(/capabilities/i);
+		await expect(ups.setControlVariable('battery.charge.low', '15')).rejects.toThrow(/capabilities/i);
+		expect(h.runCommand).not.toHaveBeenCalled();
+		expect(h.setVariable).not.toHaveBeenCalled();
+	});
+});
+
+describe('polling concurrency, capability logging, and lifecycle', () => {
+	it('coalesces overlapping pollNow() calls and runs one follow-up poll', async () => {
+		let resolveFirst!: (v: Record<string, string>) => void;
+		h.readVars
+			.mockImplementationOnce(
+				() => new Promise<Record<string, string>>((r) => (resolveFirst = r))
+			)
+			.mockResolvedValue({ 'ups.status': 'OL' });
+
+		const ups = await freshUps();
+		const p1 = ups.pollNow();
+		const p2 = ups.pollNow();
+		const p3 = ups.pollNow();
+
+		resolveFirst({ 'ups.status': 'OB' });
+		await Promise.all([p1, p2, p3]);
+		expect(h.readVars).toHaveBeenCalledTimes(2);
+	});
+
+	it('logs repeated capability read errors only once per failure streak', async () => {
+		h.readVars.mockResolvedValue({ 'ups.status': 'OL' });
+		h.readCapabilities.mockRejectedValue(new Error('timeout'));
+		const ups = await freshUps();
+		await ups.pollNow();
+		await ups.pollNow();
+		await ups.pollNow();
+		const capWarns = busMock.log.mock.calls.filter(
+			([lvl, msg]) => lvl === 'warn' && String(msg).includes('capabilities')
+		);
+		expect(capWarns).toHaveLength(1);
+	});
+
+	it('stop() clears the scheduled poll timer', async () => {
+		vi.useFakeTimers();
+		try {
+			h.readVars.mockResolvedValue({ 'ups.status': 'OL' });
+			const ups = await freshUps();
+			ups.start();
+			await vi.advanceTimersByTimeAsync(0);
+			const callsAfterStart = h.readVars.mock.calls.length;
+			ups.stop();
+			await vi.advanceTimersByTimeAsync(15_000);
+			expect(h.readVars.mock.calls.length).toBe(callsAfterStart);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });

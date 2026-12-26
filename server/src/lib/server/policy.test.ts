@@ -175,4 +175,41 @@ describe('evaluate — triggers', () => {
 		evaluate(snap({ onBattery: true, lowBattery: true }));
 		await vi.waitFor(() => expect(execMock).toHaveBeenCalledWith('/sbin/poweroff', expect.any(Function)));
 	});
+
+	it('aborts remaining client shutdowns and skips selfShutdownCmd when line power returns mid-delay', async () => {
+		vi.useFakeTimers();
+		try {
+			cfg.selfShutdownCmd = '/sbin/poweroff';
+			settings = defaultSettings({ onBatteryGraceSec: 9999, shutdownSelf: true });
+			const first = mkClient({ name: 'first', shutdownOrder: 1, shutdownDelaySec: 30 });
+			const second = mkClient({ name: 'second', shutdownOrder: 2, shutdownDelaySec: 0 });
+			clients = [first, second];
+			const { evaluate, getPolicyState } = await freshPolicy();
+
+			evaluate(snap({ onBattery: true, lowBattery: true }));
+			await vi.advanceTimersByTimeAsync(10);
+			expect(shutdownMock).toHaveBeenCalledTimes(1);
+			expect((shutdownMock.mock.calls[0][0] as Client).name).toBe('first');
+
+			// Power returns while sleeping between first and second client.
+			evaluate(snap({ online: true, onBattery: false }));
+			await vi.advanceTimersByTimeAsync(35_000);
+
+			expect(shutdownMock).toHaveBeenCalledTimes(1);
+			expect(execMock).not.toHaveBeenCalled();
+			expect(getPolicyState().message).toBe('On line power');
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('preserves onBatterySince when status is indeterminate (reachable, not online, not onBattery)', async () => {
+		const { evaluate, getPolicyState } = await freshPolicy();
+		evaluate(snap({ onBattery: true }));
+		const startedAt = getPolicyState().onBatterySince;
+		expect(startedAt).toBe(now);
+
+		evaluate(snap({ reachable: true, online: false, onBattery: false }));
+		expect(getPolicyState().onBatterySince).toBe(startedAt);
+	});
 });

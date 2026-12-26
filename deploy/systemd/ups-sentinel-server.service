@@ -1,6 +1,7 @@
 # Non-Docker deployment of the Sentinel server.
-# Build first:  cd server && pnpm install && pnpm build
-# Then copy this unit to /etc/systemd/system/ and edit paths/env.
+# Build first:  cd server && pnpm install --frozen-lockfile && pnpm build && pnpm prune --prod
+# Then copy this unit to /etc/systemd/system/, set DATA_DIR=/var/lib/ups-sentinel
+# in /etc/ups-sentinel.env, and edit paths/env as needed.
 [Unit]
 Description=UPS Sentinel server
 After=network-online.target nut-server.service
@@ -14,7 +15,9 @@ EnvironmentFile=/etc/ups-sentinel.env
 ExecStart=/usr/bin/node build
 Restart=on-failure
 RestartSec=5
-# DATA_DIR (from EnvironmentFile) must be writable by this user.
+# Creates /var/lib/ups-sentinel owned by ups-sentinel; set DATA_DIR=/var/lib/ups-sentinel.
+StateDirectory=ups-sentinel
+StateDirectoryMode=0750
 User=ups-sentinel
 Group=ups-sentinel
 

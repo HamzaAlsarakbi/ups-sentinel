@@ -1,13 +1,39 @@
 import { json, error } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
-import { SESSION_COOKIE, authEnabled, login } from '$lib/server/auth';
+import {
+	SESSION_COOKIE,
+	authEnabled,
+	login,
+	checkLoginRateLimit,
+	recordLoginFailure,
+	clearLoginFailures
+} from '$lib/server/auth';
 import { config } from '$lib/server/config';
+import { tryReadJsonObject } from '$lib/server/http';
 
-export const POST: RequestHandler = async ({ request, cookies }) => {
+export const POST: RequestHandler = async ({ request, cookies, getClientAddress }) => {
 	if (!authEnabled()) return json({ ok: true });
-	const body = await request.json().catch(() => ({}));
-	const token = login(String(body.password ?? ''));
-	if (!token) throw error(401, 'invalid password');
+
+	let ip = 'unknown';
+	try {
+		ip = getClientAddress?.() || 'unknown';
+	} catch {
+		/* adapter may not expose client address in tests or non-socket calls */
+	}
+
+	if (!checkLoginRateLimit(ip)) {
+		throw error(429, 'too many failed login attempts, try again shortly');
+	}
+
+	const body = await tryReadJsonObject(request);
+	const password = typeof body.password === 'string' ? body.password : '';
+	const token = login(password);
+	if (!token) {
+		recordLoginFailure(ip);
+		throw error(401, 'invalid password');
+	}
+
+	clearLoginFailures(ip);
 	cookies.set(SESSION_COOKIE, token, {
 		path: '/',
 		httpOnly: true,

@@ -1,8 +1,9 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
-const h = vi.hoisted(() => ({ getClient: vi.fn(), ping: vi.fn() }));
+const h = vi.hoisted(() => ({ getClient: vi.fn(), ping: vi.fn(), publishState: vi.fn() }));
 vi.mock('$lib/server/store', () => ({ getClient: h.getClient }));
 vi.mock('$lib/server/clients', () => ({ ping: h.ping }));
+vi.mock('$lib/server/ups', () => ({ publishState: h.publishState }));
 
 import { POST } from './+server';
 

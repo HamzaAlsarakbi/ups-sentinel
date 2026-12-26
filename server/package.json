@@ -21,6 +21,9 @@
 	},
 	"devDependencies": {
 		"@eslint/js": "^10",
+		"@fontsource/ibm-plex-mono": "^6.0.0",
+		"@fontsource/ibm-plex-sans": "^6.0.0",
+		"@simplewebauthn/browser": "^14.2.0",
 		"@sveltejs/adapter-node": "^5.2.12",
 		"@sveltejs/kit": "^2.57.0",
 		"@sveltejs/vite-plugin-svelte": "^7.0.0",
@@ -41,5 +44,8 @@
 		"typescript-eslint": "^8.77",
 		"vite": "^8.0.7",
 		"vitest": "^4.1.12"
+	},
+	"dependencies": {
+		"@simplewebauthn/server": "^14.2.1"
 	}
 }

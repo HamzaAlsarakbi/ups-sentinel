@@ -27,11 +27,13 @@ const storeMock = vi.hoisted(() => ({
 	clients: [
 		{ id: 'c1', name: 'box', shutdownOrder: 1, agentToken: 'super-secret' },
 		{ id: 'c2', name: 'pi', shutdownOrder: 2, agentToken: '' }
-	]
+	],
+	passkeys: [] as Array<{ id: string }>
 }));
 
 vi.mock('./store', () => ({
 	getClients: () => storeMock.clients,
+	getPasskeys: () => storeMock.passkeys,
 	getSettings: () => ({ autoShutdownEnabled: true }),
 	sanitizeClient: (c: { agentToken?: string; [k: string]: unknown }) => {
 		const { agentToken, ...rest } = c;
@@ -58,7 +60,7 @@ const cfgMock = vi.hoisted(() => ({
 	config: {
 		nut: { host: '127.0.0.1', port: 3493, ups: 'cyberpower', username: '', password: '' },
 		pollIntervalMs: 3000,
-		uiPassword: '',
+		webauthn: { rpId: '', rpName: 'UPS Sentinel', origin: '' },
 		apiToken: ''
 	}
 }));
@@ -75,7 +77,7 @@ beforeEach(() => {
 		{ id: 'c1', name: 'box', shutdownOrder: 1, agentToken: 'super-secret' },
 		{ id: 'c2', name: 'pi', shutdownOrder: 2, agentToken: '' }
 	];
-	cfgMock.config.uiPassword = '';
+	storeMock.passkeys = [];
 	cfgMock.config.apiToken = '';
 	h.readCapabilities.mockResolvedValue({ commands: [], rw: [] });
 	h.refreshReachability.mockResolvedValue(undefined);
@@ -349,10 +351,10 @@ describe('polling concurrency, capability logging, and lifecycle', () => {
 		}
 	});
 
-	it('start() is idempotent and warns when dashboard password is set without SENTINEL_API_TOKEN', async () => {
+	it('start() is idempotent and warns when passkey auth is enabled without SENTINEL_API_TOKEN', async () => {
 		vi.useFakeTimers();
 		try {
-			cfgMock.config.uiPassword = 'secret';
+			storeMock.passkeys = [{ id: 'pk-1' }];
 			cfgMock.config.apiToken = '';
 			h.readVars.mockResolvedValue({ 'ups.status': 'OL' });
 			const ups = await freshUps();

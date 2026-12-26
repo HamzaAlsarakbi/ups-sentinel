@@ -14,3 +14,17 @@ if (typeof HTMLDialogElement !== 'undefined') {
 		};
 	}
 }
+
+if (typeof window !== 'undefined' && typeof window.matchMedia !== 'function') {
+	window.matchMedia = () =>
+		({
+			matches: true,
+			media: '',
+			onchange: null,
+			addListener: () => {},
+			removeListener: () => {},
+			addEventListener: () => {},
+			removeEventListener: () => {},
+			dispatchEvent: () => false
+		}) as MediaQueryList;
+}

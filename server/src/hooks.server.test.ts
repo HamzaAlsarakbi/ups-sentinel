@@ -92,9 +92,9 @@ describe('handle — auth enabled, no valid session', () => {
 		expect(res).toBe(SENTINEL);
 	});
 
-	it('lets the auth login endpoint through', async () => {
-		const { res } = await run('/api/auth/login');
-		expect(res).toBe(SENTINEL);
+	it('lets passkey auth and status endpoints through', async () => {
+		expect((await run('/api/auth/passkey/login/options')).res).toBe(SENTINEL);
+		expect((await run('/api/auth/status')).res).toBe(SENTINEL);
 	});
 
 	it('lets machine-to-machine endpoints through (they self-enforce bearer auth)', async () => {

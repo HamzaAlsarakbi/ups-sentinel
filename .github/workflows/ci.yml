@@ -73,7 +73,10 @@ jobs:
           }
           trap cleanup EXIT
 
-          PORT=4173 HOST=127.0.0.1 DATA_DIR="$DATA_DIR" NUT_HOST=127.0.0.1 NUT_PORT=1 SENTINEL_PASSWORD=ci-secret \
+          # 1. Seed a registered passkey to verify locked-mode enforcement + security headers
+          printf '{"clients":[],"settings":{},"passkeys":[{"id":"ci-passkey","publicKey":"AAAA","counter":0,"name":"CI Key","createdAt":1700000000000}]}\n' > "$DATA_DIR/sentinel.json"
+
+          PORT=4173 HOST=127.0.0.1 DATA_DIR="$DATA_DIR" NUT_HOST=127.0.0.1 NUT_PORT=1 \
             node build &
           SERVER_PID=$!
 
@@ -99,17 +102,41 @@ jobs:
           [ "$code" = "303" ] || { echo "Expected 303 on /, got $code"; exit 1; }
           grep -qi '^location: /login?redirect=%2F' "$HDRS"
 
-          # Login -> 200 + sentinel_session cookie
-          code="$(curl -sS -D "$HDRS" -c "$COOKIE_JAR" -o "$BODY" -w '%{http_code}' \
-            -X POST http://127.0.0.1:4173/api/auth/login \
-            -H 'Content-Type: application/json' \
-            -d '{"password":"ci-secret"}')"
-          [ "$code" = "200" ] || { echo "Expected 200 on login, got $code"; exit 1; }
-          grep -qi '^set-cookie:.*sentinel_session=' "$HDRS"
+          # Passkey login options -> 200 JSON with challenge
+          code="$(curl -sS -D "$HDRS" -o "$BODY" -w '%{http_code}' \
+            -X POST http://127.0.0.1:4173/api/auth/passkey/login/options)"
+          [ "$code" = "200" ] || { echo "Expected 200 on passkey login options, got $code"; exit 1; }
+          node -e '
+            const fs = require("node:fs");
+            const data = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+            if (!data.challengeId || !data.options?.challenge) {
+              console.error("Unexpected passkey options payload:", data);
+              process.exit(1);
+            }
+          ' "$BODY"
 
-          # Authenticated GET /api/state -> 200 JSON with clients and settings
-          code="$(curl -sS -b "$COOKIE_JAR" -o "$BODY" -w '%{http_code}' http://127.0.0.1:4173/api/state)"
-          [ "$code" = "200" ] || { echo "Expected 200 on authed /api/state, got $code"; exit 1; }
+          # 2. Restart in open mode (0 passkeys) and verify /api/state -> 200 JSON
+          kill -TERM "$SERVER_PID" 2>/dev/null || true
+          wait "$SERVER_PID" 2>/dev/null || true
+          SERVER_PID=""
+          rm -f "$DATA_DIR/sentinel.json"
+
+          PORT=4173 HOST=127.0.0.1 DATA_DIR="$DATA_DIR" NUT_HOST=127.0.0.1 NUT_PORT=1 \
+            node build &
+          SERVER_PID=$!
+
+          ready=0
+          for _ in $(seq 1 50); do
+            if curl -sS -o /dev/null http://127.0.0.1:4173/api/state 2>/dev/null; then
+              ready=1
+              break
+            fi
+            sleep 0.2
+          done
+          [ "$ready" -eq 1 ] || { echo "Open server failed to start"; exit 1; }
+
+          code="$(curl -sS -o "$BODY" -w '%{http_code}' http://127.0.0.1:4173/api/state)"
+          [ "$code" = "200" ] || { echo "Expected 200 on open /api/state, got $code"; exit 1; }
           node -e '
             const fs = require("node:fs");
             const data = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));

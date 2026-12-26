@@ -6,7 +6,8 @@ import { defineConfig } from 'vitest/config';
 export default defineConfig({
 	resolve: {
 		alias: {
-			$lib: path.resolve(__dirname, 'src/lib')
+			$lib: path.resolve(__dirname, 'src/lib'),
+			'$app/paths': path.resolve(__dirname, 'src/test-app-paths.ts')
 		}
 	},
 	define: {
@@ -42,6 +43,7 @@ export default defineConfig({
 				'src/lib/types.ts',
 				'src/lib/index.ts',
 				'src/test-setup.ts',
+				'src/test-app-paths.ts',
 				'**/*.test.ts',
 				'**/*.spec.ts'
 			],

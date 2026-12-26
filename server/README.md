@@ -12,14 +12,18 @@ SvelteKit and TypeScript server for [UPS Sentinel](../README.md). It polls NUT o
 ```bash
 pnpm install --frozen-lockfile
 pnpm dev            # start Vite dev server
+pnpm dev:demo       # start Vite dev server in browser-simulated demo mode
 pnpm check          # svelte-kit sync + svelte-check type check
 pnpm lint           # run ESLint
 pnpm format:check   # check Prettier formatting
 pnpm test           # run Vitest server and UI test suites
 pnpm test:coverage  # run Vitest suites with v8 coverage (80% threshold)
 pnpm build          # build production bundle with @sveltejs/adapter-node
+pnpm build:demo     # build static demo bundle into build-demo/ with @sveltejs/adapter-static
 pnpm start          # run node build
 ```
+
+The public demo is hosted at [ups-sentinel-demo.hamzaalsarakbi.com](https://ups-sentinel-demo.hamzaalsarakbi.com) via Cloudflare Workers (`../deploy/cloudflare/wrangler.jsonc`) and published from GitHub Actions on pushes to `main` using `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`.
 
 ## Layout
 

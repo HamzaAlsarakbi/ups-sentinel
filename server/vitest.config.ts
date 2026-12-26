@@ -11,7 +11,8 @@ export default defineConfig({
 		}
 	},
 	define: {
-		__BUILD_TIME__: JSON.stringify('2026-01-01T00:00:00.000Z')
+		__BUILD_TIME__: JSON.stringify('2026-01-01T00:00:00.000Z'),
+		__DEMO_MODE__: false
 	},
 	test: {
 		projects: [

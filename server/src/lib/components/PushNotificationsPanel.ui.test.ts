@@ -51,6 +51,21 @@ afterEach(() => {
 });
 
 describe('PushNotificationsPanel', () => {
+	it('shows loading skeleton without flashing server-error alert when pushState is null', () => {
+		render(PushNotificationsPanel, {
+			props: {
+				pushState: null,
+				pushSettings: null,
+				onPatchPushSettings: vi.fn(),
+				onRefresh: vi.fn().mockResolvedValue(undefined)
+			}
+		});
+
+		expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+		expect(screen.queryByText('VAPID key configuration error')).not.toBeInTheDocument();
+		expect(screen.getByText('Syncing…')).toBeInTheDocument();
+	});
+
 	it('shows HTTPS setup guidance on plain HTTP without throwing', async () => {
 		Object.defineProperty(window, 'isSecureContext', { configurable: true, value: false });
 		render(PushNotificationsPanel, {
@@ -88,7 +103,7 @@ describe('PushNotificationsPanel', () => {
 		expect(screen.getByText(/top-right of Chrome/)).toBeInTheDocument();
 	});
 
-	it('calls Notification.requestPermission() synchronously before any fetch on Enable click', async () => {
+	it('calls Notification.requestPermission() synchronously before any fetch and waits for active SW before subscribing', async () => {
 		const callOrder: string[] = [];
 		const subObj = {
 			endpoint: 'https://fcm.googleapis.com/fcm/send/dev-1',
@@ -97,16 +112,30 @@ describe('PushNotificationsPanel', () => {
 			getKey: () => null,
 			unsubscribe: vi.fn().mockResolvedValue(true)
 		};
-		const pushManager = {
+		const activePushManager = {
 			getSubscription: vi.fn().mockResolvedValue(null),
-			subscribe: vi.fn().mockResolvedValue(subObj)
+			subscribe: vi.fn(async () => {
+				callOrder.push('subscribe');
+				return subObj;
+			})
 		};
-		const swReg = { pushManager };
+		const installingReg = {
+			active: null,
+			pushManager: {
+				getSubscription: vi.fn().mockResolvedValue(null),
+				subscribe: vi.fn().mockRejectedValue(new Error('InvalidStateError: no active worker'))
+			}
+		};
+		const activeReg = { active: { state: 'activated' }, pushManager: activePushManager };
 
 		setNavigatorProps({
 			serviceWorker: {
-				register: vi.fn().mockResolvedValue(swReg),
-				getRegistration: vi.fn().mockResolvedValue(swReg),
+				register: vi.fn().mockResolvedValue(installingReg),
+				ready: Promise.resolve(activeReg).then((r) => {
+					callOrder.push('sw.ready');
+					return r;
+				}),
+				getRegistration: vi.fn().mockResolvedValue(activeReg),
 				addEventListener: vi.fn(),
 				removeEventListener: vi.fn()
 			}
@@ -143,8 +172,12 @@ describe('PushNotificationsPanel', () => {
 		await fireEvent.click(enableBtn);
 
 		await waitFor(() => expect(onRefresh).toHaveBeenCalled());
-		expect(callOrder[0]).toBe('requestPermission');
-		expect(callOrder[1]).toBe('fetch:/api/push/subscribe');
+		expect(callOrder.indexOf('requestPermission')).toBeLessThan(
+			callOrder.indexOf('fetch:/api/push/subscribe')
+		);
+		expect(callOrder.indexOf('sw.ready')).toBeLessThan(callOrder.indexOf('subscribe'));
+		expect(activePushManager.subscribe).toHaveBeenCalledOnce();
+		expect(installingReg.pushManager.subscribe).not.toHaveBeenCalled();
 	});
 
 	it('dispatches alert toggle patches and per-device Test / Remove actions', async () => {

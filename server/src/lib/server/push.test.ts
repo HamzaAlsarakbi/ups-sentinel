@@ -338,6 +338,24 @@ describe('UPS and policy alert state machine', () => {
 		expect(tags).toEqual(['ups-unreachable', 'ups-power']);
 	});
 
+	it('does not send connection restored if upsUnreachable alert was suppressed while disabled', async () => {
+		const push = await freshPush();
+		await push.ensureVapidKeys();
+		push.resetAlertState();
+
+		settings = defaultSettings({ enabled: true, events: { upsUnreachable: false } as never });
+		push.evaluateUpsAlerts(snap({ reachable: false, online: false, onBattery: false }));
+		push.evaluateUpsAlerts(snap({ reachable: false, online: false, onBattery: false }));
+		await Promise.resolve();
+		expect(sendWebPushMock).not.toHaveBeenCalled();
+
+		// Re-enable toggle before NUT recovers -> should NOT emit a false "connection restored" alert.
+		settings = defaultSettings({ enabled: true, events: { upsUnreachable: true } as never });
+		push.evaluateUpsAlerts(snap({ reachable: true, online: true, onBattery: false }));
+		await Promise.resolve();
+		expect(sendWebPushMock).not.toHaveBeenCalled();
+	});
+
 	it('fires replaceBattery on RB flag edge and handles policy shutdown triggered/aborted', async () => {
 		const push = await freshPush();
 		await push.ensureVapidKeys();

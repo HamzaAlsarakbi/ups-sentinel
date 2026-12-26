@@ -55,8 +55,9 @@ export function isValidVapidSubject(subject: string): boolean {
 		if (parts.length !== 2) return false;
 		const [user, host] = parts;
 		if (!user || !host) return false;
-		const lower = host.toLowerCase();
+		const lower = host.toLowerCase().replace(/\.+$/, '');
 		if (
+			!lower ||
 			lower === 'localhost' ||
 			lower.endsWith('.local') ||
 			!lower.includes('.') ||
@@ -71,7 +72,10 @@ export function isValidVapidSubject(subject: string): boolean {
 		try {
 			const u = new URL(subject);
 			if (u.protocol !== 'https:' || u.username || u.password) return false;
-			const bare = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+			const bare = u.hostname
+				.toLowerCase()
+				.replace(/^\[|\]$/g, '')
+				.replace(/\.+$/, '');
 			if (
 				!bare ||
 				bare === 'localhost' ||
@@ -136,7 +140,10 @@ export function validatePushEndpoint(endpoint: string): boolean {
 	}
 	if (u.protocol !== 'https:' || u.username || u.password) return false;
 
-	const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+	const host = u.hostname
+		.toLowerCase()
+		.replace(/^\[|\]$/g, '')
+		.replace(/\.+$/, '');
 	if (!host) return false;
 	if (
 		host === 'localhost' ||

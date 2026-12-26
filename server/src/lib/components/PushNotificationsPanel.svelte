@@ -158,6 +158,7 @@
 	);
 
 	const statusBadge = $derived.by(() => {
+		if (!pushState) return { cls: 'neutral', text: 'Syncing…' };
 		switch (envResult.state) {
 			case 'subscribed':
 				return { cls: 'mains', text: 'Subscribed' };
@@ -221,7 +222,10 @@
 				resolvedVapidKey = cfg.vapidPublicKey;
 			}
 
-			const reg = swReg ?? (await navigator.serviceWorker.register('/sw.js', { scope: '/' }));
+			let reg = swReg ?? (await navigator.serviceWorker.register('/sw.js', { scope: '/' }));
+			if (!reg.active && navigator.serviceWorker.ready) {
+				reg = await navigator.serviceWorker.ready;
+			}
 			swReg = reg;
 
 			const existing = await reg.pushManager.getSubscription();
@@ -416,140 +420,194 @@
 				<span class="section-meta mono">VAPID ES256</span>
 			</div>
 
-			{#if envResult.state === 'insecure-context'}
-				<div class="push-callout battery" role="status">
-					<div class="push-callout-head">
-						<Icon name="warning-fault" />
-						<span>HTTPS is required for Web Push</span>
-					</div>
-					<p>
-						Browsers block service workers and push subscriptions on plain HTTP. Serve UPS Sentinel
-						behind a TLS reverse proxy (Caddy, Nginx, Traefik), Tailscale HTTPS, or Cloudflare
-						Tunnel, and set <code>COOKIE_SECURE=true</code>.
-					</p>
-					{#if envResult.isIos}
+			{#if !pushState}
+				<div class="skeleton" style="height: 44px; margin-bottom: 12px"></div>
+				<div class="skeleton" style="height: 36px; width: 62%"></div>
+			{:else}
+				{#if envResult.state === 'insecure-context'}
+					<div class="push-callout battery" role="status">
+						<div class="push-callout-head">
+							<Icon name="warning-fault" />
+							<span>HTTPS is required for Web Push</span>
+						</div>
 						<p>
-							On iOS, open the HTTPS URL in Safari or Chrome and use
-							<strong>Add to Home Screen</strong> before enabling notifications.
+							Browsers block service workers and push subscriptions on plain HTTP. Serve UPS
+							Sentinel behind a TLS reverse proxy (Caddy, Nginx, Traefik), Tailscale HTTPS, or
+							Cloudflare Tunnel, and set <code>COOKIE_SECURE=true</code>.
 						</p>
-					{/if}
-				</div>
-			{:else if envResult.state === 'ios-needs-install'}
-				<div class="push-callout cyan" role="status">
-					<div class="push-callout-head">
-						<Icon name="info" />
-						<span>
+						{#if envResult.isIos}
+							<p>
+								On iOS, open the HTTPS URL in Safari or Chrome and use
+								<strong>Add to Home Screen</strong> before enabling notifications.
+							</p>
+						{/if}
+					</div>
+				{:else if envResult.state === 'ios-needs-install'}
+					<div class="push-callout cyan" role="status">
+						<div class="push-callout-head">
+							<Icon name="info" />
+							<span>
+								{envResult.isIosChrome
+									? 'Add to Home Screen from Chrome on iOS (16.4+)'
+									: 'Add UPS Sentinel to Home Screen (iOS 16.4+)'}
+							</span>
+						</div>
+						<p>
 							{envResult.isIosChrome
-								? 'Add to Home Screen from Chrome on iOS (16.4+)'
-								: 'Add UPS Sentinel to Home Screen (iOS 16.4+)'}
-						</span>
+								? 'Chrome on iOS uses WebKit and requires launching UPS Sentinel as a Home Screen Web App to enable push alerts.'
+								: 'iPhone and iPad require launching UPS Sentinel from the Home Screen before Web Push can be enabled.'}
+						</p>
+						<ol class="ios-guide-steps">
+							<li>
+								{#if envResult.isIosChrome}
+									Tap the <strong>Share</strong> button at the top-right of Chrome's address bar.
+								{:else}
+									Tap the <strong>Share</strong> button at the bottom of Safari.
+								{/if}
+							</li>
+							<li>Tap <strong>Add to Home Screen</strong>, then <strong>Add</strong>.</li>
+							<li>
+								Open <strong>UPS Sentinel</strong> from your Home Screen and tap
+								<strong>Enable on this device</strong>.
+							</li>
+						</ol>
 					</div>
-					<p>
-						{envResult.isIosChrome
-							? 'Chrome on iOS uses WebKit and requires launching UPS Sentinel as a Home Screen Web App to enable push alerts.'
-							: 'iPhone and iPad require launching UPS Sentinel from the Home Screen before Web Push can be enabled.'}
-					</p>
-					<ol class="ios-guide-steps">
-						<li>
-							{#if envResult.isIosChrome}
-								Tap the <strong>Share</strong> button at the top-right of Chrome's address bar.
-							{:else}
-								Tap the <strong>Share</strong> button at the bottom of Safari.
-							{/if}
-						</li>
-						<li>Tap <strong>Add to Home Screen</strong>, then <strong>Add</strong>.</li>
-						<li>
-							Open <strong>UPS Sentinel</strong> from your Home Screen and tap
-							<strong>Enable on this device</strong>.
-						</li>
-					</ol>
-				</div>
-			{:else if envResult.state === 'permission-denied'}
-				<div class="push-callout fault" role="alert">
-					<div class="push-callout-head">
-						<Icon name="warning-fault" />
-						<span>Notification permission is blocked</span>
+				{:else if envResult.state === 'permission-denied'}
+					<div class="push-callout fault" role="alert">
+						<div class="push-callout-head">
+							<Icon name="warning-fault" />
+							<span>Notification permission is blocked</span>
+						</div>
+						<p>
+							This browser denied notification permission for UPS Sentinel. Re-enable notifications
+							in site permissions (or iOS <strong>
+								Settings &rarr; Notifications &rarr; UPS Sentinel
+							</strong>), then reload this page.
+						</p>
 					</div>
-					<p>
-						This browser denied notification permission for UPS Sentinel. Re-enable notifications in
-						site permissions (or iOS <strong>
-							Settings &rarr; Notifications &rarr; UPS Sentinel
-						</strong>), then reload this page.
-					</p>
-				</div>
-			{:else if envResult.state === 'server-error'}
-				<div class="push-callout fault" role="alert">
-					<div class="push-callout-head">
-						<Icon name="warning-fault" />
-						<span>VAPID key configuration error</span>
+				{:else if envResult.state === 'server-error'}
+					<div class="push-callout fault" role="alert">
+						<div class="push-callout-head">
+							<Icon name="warning-fault" />
+							<span>VAPID key configuration error</span>
+						</div>
+						<p>
+							{pushState?.error || 'Server push configuration is invalid. Check VAPID settings.'}
+						</p>
 					</div>
-					<p>{pushState?.error || 'Server push configuration is invalid. Check VAPID settings.'}</p>
-				</div>
-			{:else if envResult.state === 'stale-vapid'}
-				<div class="push-callout battery" role="status">
-					<div class="push-callout-head">
-						<Icon name="warning-fault" />
-						<span>Server VAPID key changed</span>
+				{:else if envResult.state === 'stale-vapid'}
+					<div class="push-callout battery" role="status">
+						<div class="push-callout-head">
+							<Icon name="warning-fault" />
+							<span>Server VAPID key changed</span>
+						</div>
+						<p>
+							This device's browser subscription uses an older server key. Re-enable to refresh the
+							subscription cleanly.
+						</p>
 					</div>
-					<p>
-						This device's browser subscription uses an older server key. Re-enable to refresh the
-						subscription cleanly.
-					</p>
-				</div>
-			{:else if envResult.state === 'not-registered'}
-				<div class="push-callout battery" role="status">
-					<div class="push-callout-head">
-						<Icon name="warning-fault" />
-						<span>Subscription missing on server</span>
+				{:else if envResult.state === 'not-registered'}
+					<div class="push-callout battery" role="status">
+						<div class="push-callout-head">
+							<Icon name="warning-fault" />
+							<span>Subscription missing on server</span>
+						</div>
+						<p>
+							This browser holds a push subscription that is not stored in <code>
+								sentinel.json
+							</code>. Re-enable to re-register this device.
+						</p>
 					</div>
-					<p>
-						This browser holds a push subscription that is not stored in <code>sentinel.json</code>.
-						Re-enable to re-register this device.
-					</p>
-				</div>
-			{:else if envResult.state === 'unsupported'}
-				<div class="push-callout" role="status">
-					<div class="push-callout-head">
-						<Icon name="info" />
-						<span>Web Push is not supported in this browser</span>
+				{:else if envResult.state === 'unsupported'}
+					<div class="push-callout" role="status">
+						<div class="push-callout-head">
+							<Icon name="info" />
+							<span>Web Push is not supported in this browser</span>
+						</div>
+						<p>
+							Use Chrome, Firefox, Edge, Safari 16+ on macOS, or iOS 16.4+ added to your Home
+							Screen.
+						</p>
 					</div>
-					<p>
-						Use Chrome, Firefox, Edge, Safari 16+ on macOS, or iOS 16.4+ added to your Home Screen.
-					</p>
-				</div>
-			{/if}
+				{/if}
 
-			{#if showDeviceInput}
-				<div class="field">
-					<label class="field-label" for="push-device-label">
-						<span>Device label</span>
-						<span class="field-hint">Shown in subscribed devices list</span>
-					</label>
-					<input
-						id="push-device-label"
-						type="text"
-						maxlength="64"
-						value={deviceLabel}
-						placeholder="e.g. Hamza's iPhone"
-						oninput={(e) => {
-							labelEdited = true;
-							deviceLabel = (e.target as HTMLInputElement).value;
-						}}
-					/>
-				</div>
-			{/if}
+				{#if showDeviceInput}
+					<div class="field">
+						<label class="field-label" for="push-device-label">
+							<span>Device label</span>
+							<span class="field-hint">Shown in subscribed devices list</span>
+						</label>
+						<input
+							id="push-device-label"
+							type="text"
+							maxlength="64"
+							value={deviceLabel}
+							placeholder="e.g. Hamza's iPhone"
+							oninput={(e) => {
+								labelEdited = true;
+								deviceLabel = (e.target as HTMLInputElement).value;
+							}}
+						/>
+					</div>
+				{/if}
 
-			<div class="btn-group">
-				{#if envResult.state === 'ready'}
-					<button
-						type="button"
-						class="primary"
-						disabled={busyKey !== null}
-						onclick={enableOnThisDevice}
-					>
-						{busyKey === 'enable' ? 'Enabling…' : 'Enable on this device'}
-					</button>
-					{#if subscriptions.length > 0}
+				<div class="btn-group">
+					{#if envResult.state === 'ready'}
+						<button
+							type="button"
+							class="primary"
+							disabled={busyKey !== null}
+							onclick={enableOnThisDevice}
+						>
+							{busyKey === 'enable' ? 'Enabling…' : 'Enable on this device'}
+						</button>
+						{#if subscriptions.length > 0}
+							<button
+								type="button"
+								class="ghost"
+								disabled={busyKey !== null}
+								onclick={() => sendTest()}
+							>
+								{busyKey === 'test-all' ? 'Sending…' : 'Send test'}
+							</button>
+						{/if}
+					{:else if envResult.state === 'subscribed'}
+						<button
+							type="button"
+							class="primary"
+							disabled={busyKey !== null}
+							onclick={() => sendTest()}
+						>
+							{busyKey === 'test-all' ? 'Sending…' : 'Send test'}
+						</button>
+						<button
+							type="button"
+							class="danger"
+							disabled={busyKey !== null}
+							onclick={disableOnThisDevice}
+						>
+							{busyKey === 'disable' ? 'Disabling…' : 'Disable on this device'}
+						</button>
+					{:else if envResult.state === 'stale-vapid' || envResult.state === 'not-registered'}
+						<button
+							type="button"
+							class="primary"
+							disabled={busyKey !== null}
+							onclick={enableOnThisDevice}
+						>
+							{busyKey === 'enable' ? 'Re-enabling…' : 'Re-enable on this device'}
+						</button>
+						{#if envResult.state === 'stale-vapid'}
+							<button
+								type="button"
+								class="danger"
+								disabled={busyKey !== null}
+								onclick={disableOnThisDevice}
+							>
+								Disable
+							</button>
+						{/if}
+					{:else if subscriptions.length > 0 && pushState?.configured}
 						<button
 							type="button"
 							class="ghost"
@@ -559,62 +617,17 @@
 							{busyKey === 'test-all' ? 'Sending…' : 'Send test'}
 						</button>
 					{/if}
-				{:else if envResult.state === 'subscribed'}
-					<button
-						type="button"
-						class="primary"
-						disabled={busyKey !== null}
-						onclick={() => sendTest()}
-					>
-						{busyKey === 'test-all' ? 'Sending…' : 'Send test'}
-					</button>
-					<button
-						type="button"
-						class="danger"
-						disabled={busyKey !== null}
-						onclick={disableOnThisDevice}
-					>
-						{busyKey === 'disable' ? 'Disabling…' : 'Disable on this device'}
-					</button>
-				{:else if envResult.state === 'stale-vapid' || envResult.state === 'not-registered'}
-					<button
-						type="button"
-						class="primary"
-						disabled={busyKey !== null}
-						onclick={enableOnThisDevice}
-					>
-						{busyKey === 'enable' ? 'Re-enabling…' : 'Re-enable on this device'}
-					</button>
-					{#if envResult.state === 'stale-vapid'}
-						<button
-							type="button"
-							class="danger"
-							disabled={busyKey !== null}
-							onclick={disableOnThisDevice}
-						>
-							Disable
-						</button>
-					{/if}
-				{:else if subscriptions.length > 0 && pushState?.configured}
-					<button
-						type="button"
-						class="ghost"
-						disabled={busyKey !== null}
-						onclick={() => sendTest()}
-					>
-						{busyKey === 'test-all' ? 'Sending…' : 'Send test'}
-					</button>
-				{/if}
-			</div>
-
-			{#if feedback}
-				<div
-					class="push-feedback {feedback.kind}"
-					role={feedback.kind === 'err' ? 'alert' : 'status'}
-				>
-					<Icon name={feedback.kind === 'ok' ? 'check' : 'warning-fault'} />
-					<span>{feedback.text}</span>
 				</div>
+
+				{#if feedback}
+					<div
+						class="push-feedback {feedback.kind}"
+						role={feedback.kind === 'err' ? 'alert' : 'status'}
+					>
+						<Icon name={feedback.kind === 'ok' ? 'check' : 'warning-fault'} />
+						<span>{feedback.text}</span>
+					</div>
+				{/if}
 			{/if}
 		</div>
 

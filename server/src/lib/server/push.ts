@@ -275,22 +275,25 @@ export function evaluateUpsAlerts(snapshot: UpsSnapshot): void {
 
 	if (!snapshot.reachable) {
 		consecutiveUnreachable++;
-		if (consecutiveUnreachable >= 2 && !unreachableAlerted) {
+		if (
+			consecutiveUnreachable >= 2 &&
+			!unreachableAlerted &&
+			pushSettings.enabled &&
+			pushSettings.events.upsUnreachable
+		) {
 			unreachableAlerted = true;
-			if (pushSettings.enabled && pushSettings.events.upsUnreachable) {
-				dispatchNonBlocking(
-					{
-						title: 'UPS unreachable',
-						body: snapshot.error
-							? `Lost connection to NUT: ${snapshot.error}`
-							: 'Lost connection to NUT server.',
-						tag: 'ups-unreachable',
-						url: '/',
-						urgent: false
-					},
-					'normal'
-				);
-			}
+			dispatchNonBlocking(
+				{
+					title: 'UPS unreachable',
+					body: snapshot.error
+						? `Lost connection to NUT: ${snapshot.error}`
+						: 'Lost connection to NUT server.',
+					tag: 'ups-unreachable',
+					url: '/',
+					urgent: false
+				},
+				'normal'
+			);
 		}
 		// Keep wasOnBattery/wasLowBattery intact across temporary unreachable polls.
 		return;

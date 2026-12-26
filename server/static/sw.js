@@ -59,11 +59,13 @@ self.addEventListener('push', (event) => {
 					body: payload.body,
 					icon: '/icons/icon-192.png',
 					badge: '/icons/icon-192.png',
-					renotify: true,
 					requireInteraction: Boolean(payload.urgent),
 					data: { url: safeInternalPath(payload.url) }
 				};
-				if (payload.tag) options.tag = payload.tag;
+				if (payload.tag) {
+					options.tag = payload.tag;
+					options.renotify = true;
+				}
 				await self.registration.showNotification(payload.title, options);
 			} catch {
 				// iOS Safari revokes push subscriptions after 3 silent pushes; always show a notification.
@@ -71,7 +73,6 @@ self.addEventListener('push', (event) => {
 					body: 'UPS status alert',
 					icon: '/icons/icon-192.png',
 					badge: '/icons/icon-192.png',
-					renotify: true,
 					data: { url: '/' }
 				});
 			}

@@ -132,7 +132,18 @@ beforeEach(() => {
 		triggerOnLowBattery: true,
 		chargeThresholdPct: 20,
 		runtimeThresholdSec: 300,
-		shutdownSelf: false
+		shutdownSelf: false,
+		push: {
+			enabled: true,
+			events: {
+				onBattery: true,
+				lowBattery: true,
+				powerRestored: true,
+				replaceBattery: true,
+				upsUnreachable: true,
+				shutdownTriggered: true
+			}
+		}
 	};
 	stateMocks.discordSecret = { value: DISCORD_URL, source: 'stored' };
 	stateMocks.telegramSecret = { value: TG_TOKEN, source: 'stored' };

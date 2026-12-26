@@ -111,7 +111,25 @@ describe('DemoEngine — initial state & dynamic load', () => {
 			triggerOnLowBattery: true,
 			chargeThresholdPct: 20,
 			runtimeThresholdSec: 300,
-			shutdownSelf: false
+			shutdownSelf: false,
+			push: {
+				enabled: true,
+				events: {
+					onBattery: true,
+					lowBattery: true,
+					powerRestored: true,
+					replaceBattery: true,
+					upsUnreachable: true,
+					shutdownTriggered: true
+				}
+			}
+		});
+
+		expect(state.push).toEqual({
+			configured: false,
+			vapidPublicKey: null,
+			error: null,
+			subscriptions: []
 		});
 
 		expect(state.notifications).toEqual({

@@ -7,6 +7,15 @@ const h = vi.hoisted(() => ({
 	setVariable: vi.fn().mockResolvedValue(undefined),
 	refreshReachability: vi.fn().mockResolvedValue(undefined),
 	evaluate: vi.fn(),
+	ensureVapidKeys: vi.fn().mockResolvedValue({ configured: true }),
+	getPushPublicState: vi.fn(() => ({
+		configured: true,
+		vapidPublicKey: 'pub-test',
+		error: null,
+		subscriptions: []
+	})),
+	evaluateUpsAlerts: vi.fn(),
+	handlePolicyAlert: vi.fn(),
 	observeSnapshot: vi.fn()
 }));
 
@@ -53,6 +62,12 @@ vi.mock('./policy', () => ({
 		nextActionAt: null,
 		message: 'ok'
 	})
+}));
+vi.mock('./push', () => ({
+	ensureVapidKeys: h.ensureVapidKeys,
+	getPushPublicState: h.getPushPublicState,
+	evaluateUpsAlerts: h.evaluateUpsAlerts,
+	handlePolicyAlert: h.handlePolicyAlert
 }));
 vi.mock('./notifications', () => ({
 	observeSnapshot: h.observeSnapshot,
@@ -122,6 +137,7 @@ describe('buildState', () => {
 		expect(state.clients[1].hasAgentToken).toBe(false);
 		expect(state.settings.autoShutdownEnabled).toBe(true);
 		expect(state.policy.message).toBe('ok');
+		expect(state.push.vapidPublicKey).toBe('pub-test');
 		expect(state.notifications.discord.hasWebhookUrl).toBe(false);
 		expect(state.notifications.events.powerLoss).toBe(true);
 	});
@@ -156,6 +172,7 @@ describe('poll', () => {
 		expect(snap.runtime).toBe(1800);
 		expect(snap.inputVoltage).toBe(230.5);
 		expect(h.evaluate).toHaveBeenCalledWith(snap);
+		expect(h.evaluateUpsAlerts).toHaveBeenCalledWith(snap);
 		expect(h.observeSnapshot).toHaveBeenCalledWith(snap);
 	});
 
@@ -401,7 +418,12 @@ describe('polling concurrency, capability logging, and lifecycle', () => {
 				'warn',
 				expect.stringContaining('SENTINEL_API_TOKEN is empty')
 			);
+			expect(h.ensureVapidKeys).toHaveBeenCalledOnce();
+			expect(busMock.on).toHaveBeenCalledWith('push-changed', expect.any(Function));
+			expect(busMock.on).toHaveBeenCalledWith('policy-alert', h.handlePolicyAlert);
 			ups.stop();
+			expect(busMock.off).toHaveBeenCalledWith('push-changed', expect.any(Function));
+			expect(busMock.off).toHaveBeenCalledWith('policy-alert', h.handlePolicyAlert);
 		} finally {
 			vi.useRealTimers();
 		}

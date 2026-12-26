@@ -67,6 +67,12 @@ async function runSequence(reason: string) {
 		.filter((c) => c.enabled)
 		.sort((a, b) => a.shutdownOrder - b.shutdownOrder);
 
+	bus.emit?.('policy-alert', {
+		type: 'shutdown-triggered',
+		reason,
+		clientCount: clients.length
+	});
+
 	const succeeded: string[] = [];
 	const failed: Array<{ name: string; error: string }> = [];
 	void notifyShutdownStarted(
@@ -99,6 +105,7 @@ async function runSequence(reason: string) {
 		state.sequenceRunning = false;
 		if (sequenceAbort === ac) sequenceAbort = null;
 		state.message = 'On line power';
+		bus.emit?.('policy-alert', { type: 'shutdown-aborted' });
 		bus.emit?.('policy-changed');
 		return;
 	}

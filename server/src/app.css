@@ -3183,6 +3183,218 @@ dialog[open] {
 	max-width: 34ch;
 }
 
+/* Push Notifications Panel */
+.push-callout {
+	border-radius: 12px;
+	border: 1px solid var(--hairline-default);
+	background: var(--well-deep);
+	padding: var(--space-4);
+	margin-bottom: var(--space-4);
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-2);
+}
+
+.push-callout.cyan {
+	background: rgba(56, 189, 248, 0.065);
+	border-color: var(--sig-cyan-border);
+}
+
+.push-callout.battery {
+	background: var(--sig-battery-dim);
+	border-color: var(--sig-battery-border);
+}
+
+.push-callout.fault {
+	background: var(--sig-fault-dim);
+	border-color: var(--sig-fault-border);
+}
+
+.push-callout-head {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	font-size: var(--text-subhead);
+	font-weight: 600;
+	color: var(--ink-primary);
+}
+
+.push-callout-head svg {
+	width: 16px;
+	height: 16px;
+	flex: 0 0 auto;
+}
+
+.push-callout.cyan .push-callout-head svg {
+	color: var(--sig-cyan);
+}
+
+.push-callout.battery .push-callout-head svg {
+	color: var(--sig-battery);
+}
+
+.push-callout.fault .push-callout-head svg {
+	color: var(--sig-fault);
+}
+
+.push-callout p {
+	font-size: var(--text-label);
+	color: var(--ink-secondary);
+	max-width: 64ch;
+}
+
+.push-callout code {
+	font-size: 0.85em;
+	background: rgba(5, 7, 10, 0.65);
+	border: 1px solid var(--hairline-default);
+	border-radius: 5px;
+	padding: 1px 6px;
+	color: var(--ink-primary);
+}
+
+.ios-guide-steps {
+	margin: 4px 0 0;
+	padding-left: 1.25rem;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	font-size: var(--text-label);
+	color: var(--ink-secondary);
+}
+
+.ios-guide-steps strong {
+	color: var(--ink-primary);
+	font-weight: 600;
+}
+
+.push-feedback {
+	margin-top: var(--space-3);
+	padding: var(--space-3) var(--space-4);
+	border-radius: 10px;
+	background: var(--well-deep);
+	border: 1px solid var(--hairline-default);
+	font-size: var(--text-label);
+	font-variant-numeric: tabular-nums;
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+
+.push-feedback svg {
+	width: 15px;
+	height: 15px;
+	flex: 0 0 auto;
+}
+
+.push-feedback.ok {
+	color: var(--sig-mains);
+	background: var(--sig-mains-dim);
+	border-color: var(--sig-mains-border);
+}
+
+.push-feedback.err {
+	color: #fda4af;
+	background: var(--sig-fault-dim);
+	border-color: var(--sig-fault-border);
+}
+
+.push-events-list {
+	transition: opacity var(--dur-base) var(--ease-out);
+}
+
+.push-events-list.dimmed {
+	opacity: 0.45;
+}
+
+.push-event-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-3);
+	min-height: 44px;
+	padding: 7px 0;
+	border-bottom: 1px solid var(--hairline-subtle);
+	cursor: pointer;
+}
+
+.push-event-row:last-child {
+	border-bottom: none;
+	padding-bottom: 0;
+}
+
+.push-event-meta {
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	flex-wrap: wrap;
+}
+
+.urgency-chip {
+	font-family: var(--font-mono);
+	font-size: 0.7rem;
+	font-weight: 500;
+	letter-spacing: 0.04em;
+	text-transform: uppercase;
+	padding: 2px 7px;
+	border-radius: 5px;
+	background: var(--well-deep);
+	border: 1px solid var(--hairline-subtle);
+	color: var(--ink-tertiary);
+}
+
+.urgency-chip.high {
+	color: var(--sig-battery);
+	background: var(--sig-battery-dim);
+	border-color: var(--sig-battery-border);
+}
+
+.push-devices-wrap {
+	margin-top: var(--space-4);
+}
+
+.push-sub-header {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-3);
+	padding: var(--space-3) var(--space-4);
+	border-bottom: 1px solid var(--hairline-subtle);
+	background: rgba(255, 255, 255, 0.015);
+}
+
+.push-sub-header-left {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+}
+
+.delivery-ok {
+	font-family: var(--font-mono);
+	font-size: var(--text-label);
+	font-variant-numeric: tabular-nums;
+	color: var(--ink-secondary);
+}
+
+.delivery-err {
+	font-family: var(--font-mono);
+	font-size: var(--text-overline);
+	color: #fda4af;
+}
+
+.this-device-chip {
+	font-family: var(--font-mono);
+	font-size: 0.7rem;
+	font-weight: 600;
+	text-transform: uppercase;
+	letter-spacing: 0.04em;
+	padding: 2px 7px;
+	border-radius: 999px;
+	background: var(--sig-cyan-dim);
+	border: 1px solid var(--sig-cyan-border);
+	color: var(--sig-cyan);
+	white-space: nowrap;
+}
+
 /* Responsive Breakpoints */
 @media (max-width: 1024px) {
 	.instrument-grid {

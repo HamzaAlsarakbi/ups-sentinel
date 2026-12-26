@@ -11,6 +11,7 @@ async function loadConfig(env: Record<string, string | undefined>) {
 			k.startsWith('SENTINEL_') ||
 			k.startsWith('POLL_') ||
 			k.startsWith('WEBAUTHN_') ||
+			k.startsWith('VAPID_') ||
 			k.startsWith('DISCORD_') ||
 			k.startsWith('TELEGRAM_') ||
 			k === 'DATA_DIR' ||
@@ -43,12 +44,35 @@ describe('config defaults', () => {
 		expect(config.heartbeatTimeoutMs).toBe(45000);
 		// Secure cookies are OFF by default so login works on a plain-HTTP LAN.
 		expect(config.cookieSecure).toBe(false);
+		expect(config.vapid).toEqual({
+			publicKey: '',
+			privateKey: '',
+			subject: 'mailto:ups-sentinel@example.com'
+		});
 		expect(config.secretKey).toBe('');
 		expect(config.notifications).toEqual({
 			discordWebhookUrl: '',
 			telegramBotToken: '',
 			telegramChatId: ''
 		});
+	});
+});
+
+describe('VAPID config parsing', () => {
+	it('reads VAPID env overrides and treats empty values as defaults', async () => {
+		const cfg = await loadConfig({
+			VAPID_PUBLIC_KEY: 'pub-key',
+			VAPID_PRIVATE_KEY: 'priv-key',
+			VAPID_SUBJECT: 'https://ups.example.com'
+		});
+		expect(cfg.vapid).toEqual({
+			publicKey: 'pub-key',
+			privateKey: 'priv-key',
+			subject: 'https://ups.example.com'
+		});
+
+		const empty = await loadConfig({ VAPID_SUBJECT: '' });
+		expect(empty.vapid.subject).toBe('mailto:ups-sentinel@example.com');
 	});
 });
 

@@ -133,7 +133,24 @@ scp ups-sentinel-agent client:/usr/local/bin/ups-sentinel-agent
 3. Set **Shutdown order** and **Delay after (s)** (lower order shuts down first).
 4. Click **Save**, then click **Edit** on the saved machine to open the Edit dialog. Reveal and copy its **Agent ID** at the top of the dialog into `AGENT_ID` in `/etc/ups-sentinel-agent.env`, then run `sudo systemctl restart ups-sentinel-agent`.
 
-## 5. Test it
+## 5. Enable Web Push notifications (optional)
+
+Browsers require HTTPS to register service workers and Web Push subscriptions.
+
+1. Serve UPS Sentinel over HTTPS using a TLS reverse proxy (Caddy, Nginx, Traefik), Tailscale HTTPS, or Cloudflare Tunnel.
+2. Set `COOKIE_SECURE=true` in `sentinel.env`.
+3. Optionally set `VAPID_SUBJECT` to a valid `mailto:you@yourdomain.tld` or `https://yourdomain.tld` address (Apple APNs rejects `localhost` and IP literals). Leave `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY` blank to auto-generate and store keys in `DATA_DIR/sentinel.json` (`0600`).
+4. On desktop browsers or Android Chrome, open the dashboard over HTTPS and click **Enable on this device** in the **Push notifications** section.
+5. On iOS 16.4+ Safari:
+   - Open the HTTPS dashboard URL in Safari.
+   - Tap the **Share** button at the bottom of Safari, tap **Add to Home Screen**, and tap **Add**.
+   - Launch **UPS Sentinel** from the Home Screen and tap **Enable on this device**.
+6. On iOS 16.4+ Chrome:
+   - Open the HTTPS dashboard URL in Chrome.
+   - Tap the **Share** button at the top-right of the address bar, tap **Add to Home Screen**, and tap **Add**.
+   - Launch **UPS Sentinel** from the Home Screen and tap **Enable on this device**.
+
+## 6. Test it
 
 - **Ping.** Click **Ping** on the machine row to run an immediate `GET /status` check. You should see `reachable`, round-trip latency, and the agent version.
 - **Wake.** Power the machine off and click **Wake** (requires WoL enabled in BIOS/UEFI, and Fast Startup disabled on Windows).

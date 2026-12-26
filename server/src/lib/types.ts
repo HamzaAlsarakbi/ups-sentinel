@@ -68,6 +68,58 @@ export interface ClientStatus {
 	lastWakeAt: number | null;
 }
 
+export interface PushAlertEvents {
+	onBattery: boolean;
+	lowBattery: boolean;
+	powerRestored: boolean;
+	replaceBattery: boolean;
+	upsUnreachable: boolean;
+	shutdownTriggered: boolean;
+}
+
+export interface PushSettings {
+	enabled: boolean;
+	events: PushAlertEvents;
+}
+
+export interface VapidKeyPair {
+	publicKey: string;
+	privateKey: string;
+}
+
+export interface PushSubscriptionRecord {
+	id: string;
+	endpoint: string;
+	keys: {
+		p256dh: string;
+		auth: string;
+	};
+	label: string;
+	userAgent: string;
+	createdAt: number;
+	lastSuccessAt: number | null;
+	lastErrorAt: number | null;
+	lastError: string | null;
+}
+
+export interface PublicPushSubscription {
+	id: string;
+	label: string;
+	endpointHost: string;
+	endpointHash: string;
+	createdAt: number;
+	lastSuccessAt: number | null;
+	lastErrorAt: number | null;
+	lastError: string | null;
+}
+
+export interface PushPublicState {
+	configured: boolean;
+	vapidPublicKey: string | null;
+	error: string | null;
+	subscriptions: PublicPushSubscription[];
+}
+
 export interface Settings {
 	/** Master switch for automatic shutdown on battery. */
 	autoShutdownEnabled: boolean;
@@ -81,6 +133,8 @@ export interface Settings {
 	runtimeThresholdSec: number;
 	/** After all clients are shut down, run the configured self-shutdown command on the host. */
 	shutdownSelf: boolean;
+	/** Web Push notification preferences. */
+	push: PushSettings;
 }
 
 export interface LogEntry {
@@ -175,6 +229,7 @@ export interface SentinelState {
 		nextActionAt: number | null;
 		message: string;
 	};
+	push: PushPublicState;
 	notifications: PublicNotificationState;
 	log: LogEntry[];
 }

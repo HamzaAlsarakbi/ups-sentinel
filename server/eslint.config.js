@@ -20,6 +20,12 @@ export default ts.config(
 		}
 	},
 	{
+		files: ['static/sw.js'],
+		languageOptions: {
+			globals: { ...globals.serviceworker }
+		}
+	},
+	{
 		files: ['**/*.ts', '**/*.svelte', '**/*.svelte.ts'],
 		rules: {
 			// TypeScript and svelte-check validate declared globals like __BUILD_TIME__.

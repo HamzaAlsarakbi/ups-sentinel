@@ -3,6 +3,8 @@ import type {
 	LogEntry,
 	PublicClient,
 	PublicNotificationState,
+	PushAlertEvents,
+	PushPublicState,
 	RwVariable,
 	SentinelState,
 	Settings,
@@ -152,7 +154,10 @@ function assertString(v: unknown, field: string): string {
 
 function validateSettingsPatch(patch: unknown, current: Settings): Settings {
 	if (!isPlainObject(patch)) throw new DemoApiError(400, 'settings patch must be an object');
-	const next: Settings = { ...current };
+	const next: Settings = {
+		...current,
+		push: { enabled: current.push.enabled, events: { ...current.push.events } }
+	};
 	if (patch.autoShutdownEnabled !== undefined) {
 		next.autoShutdownEnabled = assertBoolean(patch.autoShutdownEnabled, 'autoShutdownEnabled');
 	}
@@ -185,6 +190,30 @@ function validateSettingsPatch(patch: unknown, current: Settings): Settings {
 	}
 	if (patch.shutdownSelf !== undefined) {
 		next.shutdownSelf = assertBoolean(patch.shutdownSelf, 'shutdownSelf');
+	}
+	if (patch.push !== undefined) {
+		if (!isPlainObject(patch.push)) throw new DemoApiError(400, 'push must be an object');
+		if (patch.push.enabled !== undefined) {
+			next.push.enabled = assertBoolean(patch.push.enabled, 'push.enabled');
+		}
+		if (patch.push.events !== undefined) {
+			if (!isPlainObject(patch.push.events)) {
+				throw new DemoApiError(400, 'push.events must be an object');
+			}
+			const keys: Array<keyof PushAlertEvents> = [
+				'onBattery',
+				'lowBattery',
+				'powerRestored',
+				'replaceBattery',
+				'upsUnreachable',
+				'shutdownTriggered'
+			];
+			for (const k of keys) {
+				if (patch.push.events[k] !== undefined) {
+					next.push.events[k] = assertBoolean(patch.push.events[k], `push.events.${k}`);
+				}
+			}
+		}
 	}
 	return next;
 }
@@ -252,7 +281,27 @@ function defaultSettings(): Settings {
 		triggerOnLowBattery: true,
 		chargeThresholdPct: 20,
 		runtimeThresholdSec: 300,
-		shutdownSelf: false
+		shutdownSelf: false,
+		push: {
+			enabled: true,
+			events: {
+				onBattery: true,
+				lowBattery: true,
+				powerRestored: true,
+				replaceBattery: true,
+				upsUnreachable: true,
+				shutdownTriggered: true
+			}
+		}
+	};
+}
+
+function defaultPushState(): PushPublicState {
+	return {
+		configured: false,
+		vapidPublicKey: null,
+		error: null,
+		subscriptions: []
 	};
 }
 
@@ -583,13 +632,17 @@ export function createDemoEngine(opts: DemoEngineOptions = {}): DemoEngine {
 			ups: { ...snapshot, status: [...snapshot.status], vars: { ...snapshot.vars } },
 			capabilities,
 			clients: sorted,
-			settings: { ...settings },
+			settings: {
+				...settings,
+				push: { enabled: settings.push.enabled, events: { ...settings.push.events } }
+			},
 			policy: {
 				onBatterySince: policy.onBatterySince,
 				triggered: policy.triggered,
 				nextActionAt: policy.nextActionAt,
 				message: policy.message
 			},
+			push: defaultPushState(),
 			notifications: defaultNotifications(),
 			log: logEntries.map((entry) => ({ ...entry }))
 		};

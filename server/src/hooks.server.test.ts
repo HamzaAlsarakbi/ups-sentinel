@@ -121,6 +121,18 @@ describe('handle — auth enabled, no valid session', () => {
 		const { res } = await run('/login/help');
 		expect(res).toBe(SENTINEL);
 	});
+
+	it('lets public PWA assets through without a session while keeping /api/push/* protected', async () => {
+		expect((await run('/manifest.webmanifest')).res).toBe(SENTINEL);
+		expect((await run('/sw.js')).res).toBe(SENTINEL);
+		expect((await run('/icons/icon-192.png')).res).toBe(SENTINEL);
+		expect((await run('/icons/apple-touch-icon.png')).res).toBe(SENTINEL);
+
+		for (const p of ['/api/push/config', '/api/push/subscribe', '/api/push/test']) {
+			const { res } = await run(p);
+			expect((res as Response).status).toBe(401);
+		}
+	});
 });
 
 describe('handle — auth enabled, valid session', () => {

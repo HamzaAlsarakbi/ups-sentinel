@@ -336,6 +336,194 @@ describe('passkeys CRUD', () => {
 	});
 });
 
+describe('push settings, VAPID keys, and push subscriptions', () => {
+	it('returns push defaults and migrates legacy sentinel.json without push fields', async () => {
+		tmpDir = mkTmpDir();
+		fs.writeFileSync(
+			path.join(tmpDir, 'sentinel.json'),
+			JSON.stringify({
+				clients: [],
+				settings: { autoShutdownEnabled: false, onBatteryGraceSec: 45 }
+			})
+		);
+		vi.resetModules();
+		vi.doMock('./config', () => ({ config: { dataDir: tmpDir } }));
+		const { getSettings, getVapidKeys, getPushSubscriptions } = await import('./store');
+		const s = getSettings();
+		expect(s.autoShutdownEnabled).toBe(false);
+		expect(s.onBatteryGraceSec).toBe(45);
+		expect(s.push).toEqual({
+			enabled: true,
+			events: {
+				onBattery: true,
+				lowBattery: true,
+				powerRestored: true,
+				replaceBattery: true,
+				upsUnreachable: true,
+				shutdownTriggered: true
+			}
+		});
+		expect(getVapidKeys()).toBeNull();
+		expect(getPushSubscriptions()).toEqual([]);
+	});
+
+	it('deep-merges and validates settings.push while stripping unknown keys', async () => {
+		const { updateSettings, getSettings, ValidationError } = await freshStore();
+
+		const updated = await updateSettings({
+			push: {
+				enabled: false,
+				events: { onBattery: false, extraEvent: true } as unknown as never,
+				extraTop: 'drop'
+			} as unknown as never
+		});
+		expect(updated.push.enabled).toBe(false);
+		expect(updated.push.events.onBattery).toBe(false);
+		expect(updated.push.events.lowBattery).toBe(true);
+		expect('extraTop' in updated.push).toBe(false);
+		expect('extraEvent' in updated.push.events).toBe(false);
+
+		// Defensive copy check
+		const copy = getSettings();
+		copy.push.events.lowBattery = false;
+		expect(getSettings().push.events.lowBattery).toBe(true);
+
+		await expect(updateSettings({ push: 'nope' as unknown as never })).rejects.toBeInstanceOf(
+			ValidationError
+		);
+		await expect(
+			updateSettings({ push: { enabled: 'yes' } as unknown as never })
+		).rejects.toBeInstanceOf(ValidationError);
+		await expect(
+			updateSettings({ push: { events: null } as unknown as never })
+		).rejects.toBeInstanceOf(ValidationError);
+		await expect(
+			updateSettings({ push: { events: { onBattery: 1 } } as unknown as never })
+		).rejects.toBeInstanceOf(ValidationError);
+	});
+
+	it('persists VAPID keys and push subscriptions with 0o600 permissions and reloads them', async () => {
+		const { setVapidKeys, getVapidKeys, upsertPushSubscription } = await freshStore();
+
+		await setVapidKeys({ publicKey: 'pub123', privateKey: 'priv456' });
+		expect(getVapidKeys()).toEqual({ publicKey: 'pub123', privateKey: 'priv456' });
+
+		const saved = await upsertPushSubscription({
+			endpoint: 'https://web.push.apple.com/QBSomeEndpoint1',
+			keys: { p256dh: 'p256dh-val', auth: 'auth-val' },
+			label: '  iPhone  ',
+			userAgent: 'Mozilla/5.0'
+		});
+		expect(saved.id).toMatch(/[0-9a-f-]{36}/);
+		expect(saved.label).toBe('iPhone');
+		expect(saved.lastSuccessAt).toBeNull();
+		expect(saved.lastErrorAt).toBeNull();
+		expect(saved.lastError).toBeNull();
+
+		const file = path.join(tmpDir, 'sentinel.json');
+		expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+
+		vi.resetModules();
+		vi.doMock('./config', () => ({ config: { dataDir: tmpDir } }));
+		const reloaded = await import('./store');
+		expect(reloaded.getVapidKeys()).toEqual({ publicKey: 'pub123', privateKey: 'priv456' });
+		expect(reloaded.getPushSubscriptions()).toHaveLength(1);
+		expect(reloaded.getPushSubscriptions()[0].id).toBe(saved.id);
+	});
+
+	it('upserts by endpoint, enforces 50-device cap for new endpoints, records delivery, deletes, and redacts secrets', async () => {
+		const {
+			upsertPushSubscription,
+			getPushSubscriptions,
+			getPushSubscription,
+			recordPushDelivery,
+			deletePushSubscription,
+			deletePushSubscriptionByEndpoint,
+			sanitizePushSubscription,
+			ValidationError
+		} = await freshStore();
+
+		const first = await upsertPushSubscription({
+			endpoint: 'https://fcm.googleapis.com/fcm/send/abc123',
+			keys: { p256dh: 'k1', auth: 'a1' },
+			label: 'Chrome',
+			userAgent: 'Chrome/120'
+		});
+
+		// Upsert same endpoint preserves id and createdAt, updates keys/label, clears lastError.
+		await recordPushDelivery(first.id, { ok: false, error: 'HTTP 503' });
+		expect(getPushSubscription(first.id)?.lastError).toBe('HTTP 503');
+		expect(getPushSubscription(first.id)?.lastErrorAt).toBeTypeOf('number');
+
+		const updated = await upsertPushSubscription({
+			endpoint: 'https://fcm.googleapis.com/fcm/send/abc123',
+			keys: { p256dh: 'k2', auth: 'a2' },
+			label: 'Chrome Desktop',
+			userAgent: 'Chrome/121'
+		});
+		expect(updated.id).toBe(first.id);
+		expect(updated.createdAt).toBe(first.createdAt);
+		expect(updated.keys).toEqual({ p256dh: 'k2', auth: 'a2' });
+		expect(updated.label).toBe('Chrome Desktop');
+		expect(updated.lastError).toBeNull();
+		expect(getPushSubscriptions()).toHaveLength(1);
+
+		await recordPushDelivery(first.id, { ok: true });
+		const afterOk = getPushSubscription(first.id)!;
+		expect(afterOk.lastSuccessAt).toBeTypeOf('number');
+		expect(afterOk.lastError).toBeNull();
+
+		// Sanitize redacts endpoint and keys, exposing only endpointHost and sha256 endpointHash
+		const pub = sanitizePushSubscription(afterOk);
+		expect(pub.endpointHost).toBe('fcm.googleapis.com');
+		expect(pub.endpointHash).toMatch(/^[0-9a-f]{64}$/);
+		expect('endpoint' in pub).toBe(false);
+		expect('keys' in pub).toBe(false);
+		expect('userAgent' in pub).toBe(false);
+
+		// Fill up to 50 devices
+		for (let i = 2; i <= 50; i++) {
+			await upsertPushSubscription({
+				endpoint: `https://fcm.googleapis.com/fcm/send/dev-${i}`,
+				keys: { p256dh: 'k', auth: 'a' },
+				label: `Dev ${i}`,
+				userAgent: 'UA'
+			});
+		}
+		expect(getPushSubscriptions()).toHaveLength(50);
+
+		// 51st distinct endpoint is rejected
+		await expect(
+			upsertPushSubscription({
+				endpoint: 'https://fcm.googleapis.com/fcm/send/dev-51',
+				keys: { p256dh: 'k', auth: 'a' },
+				label: 'Dev 51',
+				userAgent: 'UA'
+			})
+		).rejects.toBeInstanceOf(ValidationError);
+
+		// Updating an existing endpoint still works at cap
+		const reup = await upsertPushSubscription({
+			endpoint: 'https://fcm.googleapis.com/fcm/send/dev-50',
+			keys: { p256dh: 'k-new', auth: 'a-new' },
+			label: 'Dev 50 updated',
+			userAgent: 'UA'
+		});
+		expect(reup.label).toBe('Dev 50 updated');
+
+		// Delete by id and by endpoint
+		expect(await deletePushSubscription(first.id)).toBe(true);
+		expect(await deletePushSubscription('missing-id')).toBe(false);
+		expect(
+			await deletePushSubscriptionByEndpoint('https://fcm.googleapis.com/fcm/send/dev-50')
+		).toBe(true);
+		expect(
+			await deletePushSubscriptionByEndpoint('https://fcm.googleapis.com/fcm/send/not-there')
+		).toBe(false);
+		expect(getPushSubscriptions()).toHaveLength(48);
+	});
+});
+
 describe('notifications config', () => {
 	it('returns defaults with all 5 events enabled and channels disabled when env is empty', async () => {
 		const { getNotificationConfig } = await freshStore();

@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { resolve } from '$app/paths';
-	import type { PublicClient, SentinelState } from '$lib/types';
+	import type { PublicClient, PushAlertEvents, SentinelState } from '$lib/types';
 	import { buildClientPayload, type ClientForm } from '$lib/ui';
 	import { clampNonNegativeInt, deriveClientStatus, filterUserRwVariables } from '$lib/ui/format';
 	import { APP_LOGOS, getStoredLogo, type AppLogoConcept } from '$lib/ui/icons';
@@ -14,6 +14,7 @@
 	import NotificationsCard from '$lib/components/NotificationsCard.svelte';
 	import ConfirmDialog, { type ConfirmRequest } from '$lib/components/ConfirmDialog.svelte';
 	import ClientDialog from '$lib/components/ClientDialog.svelte';
+	import PushNotificationsPanel from '$lib/components/PushNotificationsPanel.svelte';
 
 	let { data }: { data: { authEnabled: boolean; authed: boolean } } = $props();
 
@@ -153,11 +154,18 @@
 	}
 
 	// ---------- Settings ----------
-	function patchSettings(patch: Record<string, unknown>) {
+	function patchSettings(
+		patch: Record<string, unknown>,
+		toastMsg = 'Auto-shutdown policy updated'
+	) {
 		withBusy('settings', async () => {
 			await api('/api/settings', 'PATCH', patch);
-			pushToast('Auto-shutdown policy updated', 'ok');
+			pushToast(toastMsg, 'ok');
 		});
+	}
+
+	function patchPushSettings(patch: { enabled?: boolean; events?: Partial<PushAlertEvents> }) {
+		patchSettings({ push: patch }, 'Push notification settings updated');
 	}
 
 	function handleNumericSetting(
@@ -940,6 +948,16 @@
 		onUpdated={(next) => {
 			if (appState) appState = { ...appState, notifications: next };
 		}}
+	/>
+
+	<!-- Push Notifications -->
+	<PushNotificationsPanel
+		pushState={appState?.push ?? null}
+		pushSettings={appState?.settings.push ?? null}
+		settingsBusy={!!busy['settings']}
+		onPatchPushSettings={patchPushSettings}
+		onRefresh={refresh}
+		onToast={pushToast}
 	/>
 
 	<!-- Activity Stream -->

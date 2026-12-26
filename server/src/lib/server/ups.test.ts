@@ -25,7 +25,12 @@ vi.mock('./clients', () => ({
 }));
 vi.mock('./policy', () => ({
 	evaluate: h.evaluate,
-	getPolicyState: () => ({ onBatterySince: null, triggered: false, nextActionAt: null, message: 'ok' })
+	getPolicyState: () => ({
+		onBatterySince: null,
+		triggered: false,
+		nextActionAt: null,
+		message: 'ok'
+	})
 }));
 vi.mock('./events', () => ({
 	bus: { log: vi.fn(), publishState: vi.fn(), recentLog: () => [] }
@@ -127,7 +132,10 @@ describe('control operations', () => {
 
 	it('rejects setting a variable the UPS does not expose', async () => {
 		h.readVars.mockResolvedValue({ 'ups.status': 'OL' });
-		h.readCapabilities.mockResolvedValue({ commands: [], rw: [{ name: 'battery.charge.low', value: '10' }] });
+		h.readCapabilities.mockResolvedValue({
+			commands: [],
+			rw: [{ name: 'battery.charge.low', value: '10' }]
+		});
 		const ups = await freshUps();
 		await ups.pollNow();
 		await expect(ups.setControlVariable('ups.delay.start', '60')).rejects.toThrow(/not settable/);
@@ -135,10 +143,18 @@ describe('control operations', () => {
 
 	it('sets a supported variable', async () => {
 		h.readVars.mockResolvedValue({ 'ups.status': 'OL' });
-		h.readCapabilities.mockResolvedValue({ commands: [], rw: [{ name: 'battery.charge.low', value: '10' }] });
+		h.readCapabilities.mockResolvedValue({
+			commands: [],
+			rw: [{ name: 'battery.charge.low', value: '10' }]
+		});
 		const ups = await freshUps();
 		await ups.pollNow();
 		await ups.setControlVariable('battery.charge.low', '15');
-		expect(h.setVariable).toHaveBeenCalledWith(expect.anything(), 'cyberpower', 'battery.charge.low', '15');
+		expect(h.setVariable).toHaveBeenCalledWith(
+			expect.anything(),
+			'cyberpower',
+			'battery.charge.low',
+			'15'
+		);
 	});
 });

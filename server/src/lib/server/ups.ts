@@ -133,7 +133,10 @@ export async function pollNow() {
 
 export function start() {
 	if (timer) return;
-	bus.log('info', `Starting UPS poller (NUT ${config.nut.host}:${config.nut.port} ups=${config.nut.ups})`);
+	bus.log(
+		'info',
+		`Starting UPS poller (NUT ${config.nut.host}:${config.nut.port} ups=${config.nut.ups})`
+	);
 	void poll();
 	timer = setInterval(() => void poll(), config.pollIntervalMs);
 }

@@ -4,14 +4,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 vi.mock('./config', () => ({ config: { uiPassword: '', apiToken: '' } }));
 
 import { config } from './config';
-import {
-	SESSION_COOKIE,
-	authEnabled,
-	login,
-	isValidSession,
-	logout,
-	checkApiToken
-} from './auth';
+import { SESSION_COOKIE, authEnabled, login, isValidSession, logout, checkApiToken } from './auth';
 
 beforeEach(() => {
 	config.uiPassword = '';

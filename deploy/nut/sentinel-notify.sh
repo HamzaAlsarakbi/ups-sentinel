@@ -10,12 +10,20 @@
 SENTINEL_URL="${SENTINEL_URL:-http://127.0.0.1:3000}"
 SENTINEL_API_TOKEN="${SENTINEL_API_TOKEN:-}"
 
+# shellcheck source=/dev/null
 [ -f /etc/nut/sentinel-notify.env ] && . /etc/nut/sentinel-notify.env
+
+MSG="${1:-}"
+if [ -n "$SENTINEL_API_TOKEN" ]; then
+    set -- -H "Authorization: Bearer $SENTINEL_API_TOKEN"
+else
+    set --
+fi
 
 curl -fsS -m 5 -X POST "$SENTINEL_URL/api/ups/event" \
     -H "Content-Type: application/json" \
-    ${SENTINEL_API_TOKEN:+-H "Authorization: Bearer $SENTINEL_API_TOKEN"} \
-    -d "{\"type\":\"${NOTIFYTYPE:-UNKNOWN}\",\"message\":\"$1\"}" \
+    "$@" \
+    -d "{\"type\":\"${NOTIFYTYPE:-UNKNOWN}\",\"message\":\"$MSG\"}" \
     >/dev/null 2>&1 || logger -t sentinel-notify "failed to post $NOTIFYTYPE to $SENTINEL_URL"
 
 exit 0

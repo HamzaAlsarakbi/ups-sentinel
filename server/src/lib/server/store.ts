@@ -95,7 +95,10 @@ export async function addClient(input: ClientInput): Promise<Client> {
 	return { ...client };
 }
 
-export async function updateClient(id: string, patch: Partial<Client>): Promise<Client | undefined> {
+export async function updateClient(
+	id: string,
+	patch: Partial<Client>
+): Promise<Client | undefined> {
 	const data = load();
 	const idx = data.clients.findIndex((c) => c.id === id);
 	if (idx === -1) return undefined;

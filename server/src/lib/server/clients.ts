@@ -65,7 +65,13 @@ export function statusOf(client: Client): ClientStatus {
 	const s = rt(client.id);
 	const fresh =
 		s.lastHeartbeat !== null && Date.now() - s.lastHeartbeat < config.heartbeatTimeoutMs;
-	const health = fresh ? 'online' : s.reachable ? 'online' : s.lastHeartbeat || s.reachable ? 'offline' : 'unknown';
+	const health = fresh
+		? 'online'
+		: s.reachable
+			? 'online'
+			: s.lastHeartbeat || s.reachable
+				? 'offline'
+				: 'unknown';
 	return {
 		id: client.id,
 		health,
@@ -157,7 +163,14 @@ export async function ping(client: Client): Promise<PingResult> {
 		if (!res.ok) {
 			s.reachable = false;
 			bus.log('warn', `Ping of ${client.name} returned HTTP ${res.status}`);
-			return { ok: false, status: res.status, version: null, hostname: null, latencyMs, error: `HTTP ${res.status}` };
+			return {
+				ok: false,
+				status: res.status,
+				version: null,
+				hostname: null,
+				latencyMs,
+				error: `HTTP ${res.status}`
+			};
 		}
 		const body = (await res.json().catch(() => ({}))) as { version?: string; hostname?: string };
 		s.reachable = true;
@@ -177,8 +190,7 @@ export async function ping(client: Client): Promise<PingResult> {
 		const e = err as Error & { cause?: { code?: string } };
 		// Node's fetch reports connection failures as a generic "fetch failed";
 		// the real reason (ECONNREFUSED, EHOSTUNREACH, ...) is on err.cause.code.
-		const reason =
-			e.name === 'AbortError' ? 'timed out' : e.cause?.code ?? e.message;
+		const reason = e.name === 'AbortError' ? 'timed out' : (e.cause?.code ?? e.message);
 		bus.log('warn', `Ping of ${client.name} failed: ${reason}`);
 		return { ok: false, status: null, version: null, hostname: null, latencyMs, error: reason };
 	} finally {

@@ -121,7 +121,11 @@ describe('evaluate — on battery, auto-shutdown disabled', () => {
 
 describe('evaluate — triggers', () => {
 	it('triggers after the grace period elapses', async () => {
-		settings = defaultSettings({ onBatteryGraceSec: 30, triggerOnLowBattery: false, runtimeThresholdSec: 0 });
+		settings = defaultSettings({
+			onBatteryGraceSec: 30,
+			triggerOnLowBattery: false,
+			runtimeThresholdSec: 0
+		});
 		clients = [mkClient()];
 		const { evaluate } = await freshPolicy();
 		evaluate(snap({ onBattery: true })); // t0
@@ -139,7 +143,11 @@ describe('evaluate — triggers', () => {
 	});
 
 	it('triggers on a charge threshold', async () => {
-		settings = defaultSettings({ onBatteryGraceSec: 9999, triggerOnLowBattery: false, chargeThresholdPct: 20 });
+		settings = defaultSettings({
+			onBatteryGraceSec: 9999,
+			triggerOnLowBattery: false,
+			chargeThresholdPct: 20
+		});
 		clients = [mkClient()];
 		const { evaluate } = await freshPolicy();
 		evaluate(snap({ onBattery: true, charge: 15 }));
@@ -147,7 +155,11 @@ describe('evaluate — triggers', () => {
 	});
 
 	it('triggers on a runtime threshold', async () => {
-		settings = defaultSettings({ onBatteryGraceSec: 9999, triggerOnLowBattery: false, runtimeThresholdSec: 120 });
+		settings = defaultSettings({
+			onBatteryGraceSec: 9999,
+			triggerOnLowBattery: false,
+			runtimeThresholdSec: 120
+		});
 		clients = [mkClient()];
 		const { evaluate } = await freshPolicy();
 		evaluate(snap({ onBattery: true, runtime: 90 }));
@@ -173,6 +185,8 @@ describe('evaluate — triggers', () => {
 		clients = [mkClient()];
 		const { evaluate } = await freshPolicy();
 		evaluate(snap({ onBattery: true, lowBattery: true }));
-		await vi.waitFor(() => expect(execMock).toHaveBeenCalledWith('/sbin/poweroff', expect.any(Function)));
+		await vi.waitFor(() =>
+			expect(execMock).toHaveBeenCalledWith('/sbin/poweroff', expect.any(Function))
+		);
 	});
 });

@@ -1,5 +1,8 @@
 # --- build stage ---
-FROM node:24-alpine AS build
+# server/package.json has no runtime dependencies and @sveltejs/adapter-node
+# emits pure JS, so running the build stage natively on $BUILDPLATFORM builds
+# linux/amd64 and linux/arm64 without emulating Vite 8 under QEMU.
+FROM --platform=$BUILDPLATFORM node:24-alpine AS build
 WORKDIR /app
 # Don't block on corepack's "about to download" prompt in non-interactive builds,
 # and let `pnpm prune` remove node_modules without a TTY (CI=true).

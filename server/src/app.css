@@ -10,7 +10,13 @@
 	--warn: #f59e0b;
 	--danger: #ef4444;
 	--radius: 10px;
-	font-family: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+	font-family:
+		ui-sans-serif,
+		system-ui,
+		-apple-system,
+		'Segoe UI',
+		Roboto,
+		sans-serif;
 }
 
 * {

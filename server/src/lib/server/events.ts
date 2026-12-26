@@ -23,10 +23,7 @@ class Bus extends EventEmitter {
 		const entry: LogEntry = { ts: Date.now(), level, msg };
 		this.logBuffer.push(entry);
 		if (this.logBuffer.length > this.maxLog) this.logBuffer.shift();
-		// eslint-disable-next-line no-console
-		console[level === 'error' ? 'error' : level === 'warn' ? 'warn' : 'log'](
-			`[sentinel] ${msg}`
-		);
+		console[level === 'error' ? 'error' : level === 'warn' ? 'warn' : 'log'](`[sentinel] ${msg}`);
 		this.emit('log', entry);
 	}
 
